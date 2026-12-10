@@ -24,7 +24,7 @@
     "sqlite"
   ],
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=22.13.0"
   },
   "bin": {
     "aliasledger": "./dist/cli/index.js"
@@ -32,26 +32,41 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
-    "dist",
-    "templates",
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "templates/cloudflare-worker/worker.ts",
+    "templates/cloudflare-worker/README.md",
+    "templates/cloudflare-worker/package.json",
+    "templates/cloudflare-worker/tsconfig.json",
+    "templates/cloudflare-worker/wrangler.toml.example",
     "LICENSE",
     "README.md"
   ],
   "scripts": {
     "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p templates/cloudflare-worker/tsconfig.json && tsc -p tsconfig.tests.json",
     "build": "npm run clean && tsc",
     "test": "vitest run",
     "test:watch": "vitest",
-    "start": "node dist/cli/index.js"
+    "start": "node dist/cli/index.js",
+    "pretest": "npm run build",
+    "prepack": "npm run build",
+    "test:ui": "playwright test"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",
-    "zod": "^3.25.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@types/node": "^22.15.0",
     "typescript": "^5.8.3",
-    "vitest": "^3.1.4"
+    "vitest": "^5.1.2"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
   }
 }

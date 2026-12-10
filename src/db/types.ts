@@ -74,6 +74,7 @@ export interface ApprovalRecord {
   createdAt: string;
   expiresAt: string;
   decidedAt: string | null;
+  settledAt: string | null;
 }
 
 export interface ReceiptRecord {
@@ -93,6 +94,7 @@ export interface ReceiptRecord {
   cancelUrl: string | null;
   invoiceNumber: string | null;
   source: ReceiptSource;
+  approvalId: number | null;
   dedupeHash: string;
   attachmentPath: string | null;
   rawExcerpt: string | null;
@@ -123,6 +125,7 @@ export interface ProjectSpendSummary {
   previousMonthSpentCents: number;
   monthlyCapCents: number | null;
   remainingCapCents: number | null;
+  reservedCents: number;
   utilizationPercent: number | null;
   receiptCount: number;
   pendingCount: number;
@@ -133,13 +136,22 @@ export interface ProjectSpendSummary {
 export interface SpendSummaryResult {
   month: string;
   previousMonth: string;
-  currency: string;
-  totalSpentCents: number;
-  previousMonthTotalSpentCents: number;
+  currency: string | null;
+  totalSpentCents: number | null;
+  previousMonthTotalSpentCents: number | null;
   totalMonthlyCapCents: number | null;
   receiptCount: number;
   pendingCount: number;
-  pendingAmountCents: number;
+  pendingAmountCents: number | null;
+  reservedCents: number | null;
+  byCurrency: Array<{
+    currency: string;
+    totalSpentCents: number;
+    previousMonthTotalSpentCents: number;
+    totalMonthlyCapCents: number | null;
+    pendingAmountCents: number;
+    reservedCents: number;
+  }>;
   byProject: ProjectSpendSummary[];
   byVendor: Array<{
     vendor: string;

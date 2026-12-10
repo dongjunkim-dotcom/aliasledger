@@ -8,6 +8,13 @@ coverage/
 *.db-shm
 .aliasledger/
 tmp-*/
+tmp-*
+test-results/
+playwright-report/
+*.tgz
+.aliasledger-demo/
+templates/cloudflare-worker/wrangler.toml
+.wrangler/
 *.log
 .DS_Store
 Thumbs.db

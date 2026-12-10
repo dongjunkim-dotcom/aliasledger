@@ -13,7 +13,7 @@ afterEach(() => {
   }
 });
 
-function parseToolJson(result: { content?: unknown }): Record<string, unknown> {
+function parseToolJson(result: Record<string, unknown>): Record<string, unknown> {
   const items = result.content as Array<{ type: string; text?: string }>;
   const first = items[0];
   if (!first || typeof first.text !== 'string') {
@@ -28,8 +28,8 @@ describe('MCP stdio server end-to-end integration', () => {
     expect(fs.existsSync(cliEntry)).toBe(true);
 
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aliasledger-mcp-data-'));
-    const exportDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aliasledger-mcp-export-'));
-    tempDirs.push(dataDir, exportDir);
+    const exportDir = path.join(dataDir, 'exports', 'test');
+    tempDirs.push(dataDir);
 
     const transport = new StdioClientTransport({
       command: process.execPath,
@@ -43,6 +43,17 @@ describe('MCP stdio server end-to-end integration', () => {
     await client.connect(transport);
     try {
       const list = await client.listTools();
+      for (const [name, args] of [
+        ['check_approval_status', { idOrRef: 'APR-404' }],
+        ['record_receipt', { project: 'test', vendor: 'Vendor', amount: -1 }],
+        ['get_spend_summary', { month: '2026-13' }],
+        ['ingest_email', {}],
+        ['export_tax_bundle', { month: '2026-12', outDir: '../outside' }],
+        ['ingest_email', { filePath: '../outside.eml' }],
+      ] as const) {
+        const invalid = await client.callTool({ name, arguments: args });
+        expect(invalid.isError, name).toBe(true);
+      }
       const toolNames = list.tools.map((t) => t.name).sort();
       expect(toolNames).toEqual([
         'check_approval_status',
@@ -66,7 +77,7 @@ describe('MCP stdio server end-to-end integration', () => {
             vendor: 'Namecheap',
             purpose: 'Domain registration',
           },
-        })
+        }),
       );
       expect(String(createdAlias['address'])).toContain('tilltest-namecheap');
 
@@ -75,7 +86,7 @@ describe('MCP stdio server end-to-end integration', () => {
         await client.callTool({
           name: 'list_aliases',
           arguments: { project: 'tilltest' },
-        })
+        }),
       );
       expect(listed['count']).toBe(1);
 
@@ -92,7 +103,7 @@ describe('MCP stdio server end-to-end integration', () => {
             requestedBy: 'integration-test',
             aliasAddress: String(createdAlias['address']),
           },
-        })
+        }),
       );
       expect(approvalReq['status']).toBe('pending');
       const refCode = String(approvalReq['refCode']);
@@ -103,7 +114,7 @@ describe('MCP stdio server end-to-end integration', () => {
         await client.callTool({
           name: 'check_approval_status',
           arguments: { idOrRef: refCode },
-        })
+        }),
       );
       expect(statusCheck['status']).toBe('pending');
 
@@ -121,7 +132,7 @@ describe('MCP stdio server end-to-end integration', () => {
             cancelUrl: 'https://sentry.io/settings/billing/',
             invoiceNumber: 'SNT-001',
           },
-        })
+        }),
       );
       expect(recorded['deduplicated']).toBe(false);
 
@@ -135,7 +146,7 @@ describe('MCP stdio server end-to-end integration', () => {
             subject: 'Your Resend receipt and code 618429',
             text: 'Verification code: 618429\nTotal Paid: $20.00 USD\nInvoice #RS-9901',
           },
-        })
+        }),
       );
       expect((ingested['otp'] as Record<string, unknown>)?.['code']).toBe('618429');
       expect((ingested['receipt'] as Record<string, unknown>)?.['amountCents']).toBe(2000);
@@ -145,9 +156,9 @@ describe('MCP stdio server end-to-end integration', () => {
         await client.callTool({
           name: 'get_spend_summary',
           arguments: { project: 'tilltest' },
-        })
+        }),
       );
-      expect(summary['totalSpentCents']).toBe(4600);
+      expect(summary['totalSpentCents']).toBe(2000);
       expect(summary['pendingCount']).toBe(1);
 
       // 8. list_upcoming_renewals
@@ -155,7 +166,7 @@ describe('MCP stdio server end-to-end integration', () => {
         await client.callTool({
           name: 'list_upcoming_renewals',
           arguments: { days: 10 },
-        })
+        }),
       );
       expect(renewals['count']).toBe(1);
 
@@ -165,7 +176,7 @@ describe('MCP stdio server end-to-end integration', () => {
         await client.callTool({
           name: 'export_tax_bundle',
           arguments: { month: currentMonth, outDir: exportDir },
-        })
+        }),
       );
       expect(exported['receiptCount']).toBe(2);
       expect(fs.existsSync(String(exported['csvPath']))).toBe(true);
@@ -175,7 +186,7 @@ describe('MCP stdio server end-to-end integration', () => {
         await client.callTool({
           name: 'revoke_alias',
           arguments: { idOrAddress: String(createdAlias['address']) },
-        })
+        }),
       );
       expect((revoked['alias'] as Record<string, unknown>)?.['status']).toBe('revoked');
     } finally {

@@ -5,7 +5,10 @@ export interface ParsedArgs {
 
 export function parseCliArgs(argv: string[]): ParsedArgs {
   const positionals: string[] = [];
-  const flags: Record<string, string | boolean> = {};
+  const flags: Record<string, string | boolean> = Object.create(null) as Record<
+    string,
+    string | boolean
+  >;
 
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i]!;
@@ -23,7 +26,19 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
         flags[key] = value;
       } else {
         const next = argv[i + 1];
-        if (next !== undefined && !next.startsWith('-')) {
+        const boolean = [
+          'json',
+          'help',
+          'version',
+          'force-new',
+          'bom',
+          'require-trial-approval',
+        ].includes(body);
+        if (
+          next !== undefined &&
+          !next.startsWith('-') &&
+          (!boolean || /^(true|false|yes|no|0|1)$/i.test(next))
+        ) {
           flags[body] = next;
           i += 1;
         } else {
@@ -48,7 +63,10 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
   return { positionals, flags };
 }
 
-export function getStringFlag(flags: Record<string, string | boolean>, key: string): string | undefined {
+export function getStringFlag(
+  flags: Record<string, string | boolean>,
+  key: string,
+): string | undefined {
   const value = flags[key];
   if (typeof value === 'string' && value.trim().length > 0) {
     return value.trim();
@@ -56,7 +74,10 @@ export function getStringFlag(flags: Record<string, string | boolean>, key: stri
   return undefined;
 }
 
-export function getBooleanFlag(flags: Record<string, string | boolean>, key: string): boolean | undefined {
+export function getBooleanFlag(
+  flags: Record<string, string | boolean>,
+  key: string,
+): boolean | undefined {
   const value = flags[key];
   if (value === undefined) return undefined;
   if (typeof value === 'boolean') return value;
@@ -66,7 +87,10 @@ export function getBooleanFlag(flags: Record<string, string | boolean>, key: str
   throw new Error(`Invalid boolean value for --${key}: "${value}"`);
 }
 
-export function getNumberFlag(flags: Record<string, string | boolean>, key: string): number | undefined {
+export function getNumberFlag(
+  flags: Record<string, string | boolean>,
+  key: string,
+): number | undefined {
   const raw = getStringFlag(flags, key);
   if (raw === undefined) return undefined;
   const parsed = Number(raw);

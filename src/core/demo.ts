@@ -31,13 +31,15 @@ function isoInMonth(monthKey: string, day: number, hourUtc: number = 15): string
 
 export function seedDemoData(conn: LedgerConnection, now: Date = new Date()): DemoSeedSummary {
   const repo = new LedgerRepository(conn.db);
+  if (repo.listProjects().length || repo.listPolicies().length)
+    throw new Error('Demo requires an empty ledger; choose a new data directory');
   const thisMonth = currentMonthKey(now);
   const lastMonth = previousMonthKey(thisMonth);
 
   repo.setConfig({
     aliasMode: 'domain',
-    baseEmail: 'ops@kitewarp.dev',
-    customDomain: 'alias.kitewarp.dev',
+    baseEmail: 'ops@example.com',
+    customDomain: 'alias.example.com',
     defaultCurrency: 'USD',
   });
 
@@ -56,7 +58,7 @@ export function seedDemoData(conn: LedgerConnection, now: Date = new Date()): De
   });
   repo.setPolicy({
     projectName: 'tilltest',
-    monthlyCapCents: 18000,
+    monthlyCapCents: 20000,
     autoApproveUnderCents: 2000,
     currency: 'USD',
     requireApprovalForTrials: true,
@@ -127,7 +129,7 @@ export function seedDemoData(conn: LedgerConnection, now: Date = new Date()): De
   fs.writeFileSync(
     sampleInvoicePath,
     `Fly.io Invoice #FLY-88412\nAccount: ${aFly.address}\nPlan: Shared-CPU + Volume\nTotal Paid: $38.40 USD\n`,
-    'utf8'
+    'utf8',
   );
 
   // Current month receipts

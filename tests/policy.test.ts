@@ -73,7 +73,7 @@ describe('spend approval policy engine', () => {
           amountCents: 1200,
           billingCycle: 'monthly',
         },
-        { fetchFn: mockFetch, now }
+        { fetchFn: mockFetch, now },
       );
       expect(autoRes.autoApproved).toBe(true);
       expect(autoRes.approval.status).toBe('approved');
@@ -91,7 +91,7 @@ describe('spend approval policy engine', () => {
           billingCycle: 'trial',
           trialDays: 14,
         },
-        { fetchFn: mockFetch, now }
+        { fetchFn: mockFetch, now },
       );
       expect(trialRes.requiresHumanApproval).toBe(true);
       expect(trialRes.approval.status).toBe('pending');
@@ -116,7 +116,7 @@ describe('spend approval policy engine', () => {
           description: 'API credit top-up',
           amountCents: 5000,
         },
-        { fetchFn: mockFetch, now }
+        { fetchFn: mockFetch, now },
       );
       expect(blockedRes.blockedByCap).toBe(true);
       expect(blockedRes.approval.status).toBe('denied');
@@ -133,7 +133,7 @@ describe('spend approval policy engine', () => {
           description: 'Upgrade to Pro tier',
           amountCents: 2000,
         },
-        { fetchFn: mockFetch, now }
+        { fetchFn: mockFetch, now },
       );
       expect(pendingRes.approval.status).toBe('pending');
 

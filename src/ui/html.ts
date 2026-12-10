@@ -1,5 +1,5 @@
-export function renderDashboardHtml(): string {
-  return `<!DOCTYPE html>
+export function renderDashboardHtml(csrfToken = ''): string {
+  return String.raw`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -16,12 +16,12 @@ export function renderDashboardHtml(): string {
       --border-strong: rgba(23, 23, 23, 0.14);
       --text-primary: #171717;
       --text-secondary: #525252;
-      --text-muted: #737373;
+      --text-muted: #686868;
       --accent: #0f766e;
       --accent-hover: #0d5c56;
       --accent-ink: #0d5c56;
       --accent-soft: rgba(15, 118, 110, 0.08);
-      --positive: #16a34a;
+      --positive: #15803d;
       --positive-soft: rgba(22, 163, 74, 0.09);
       --negative: #dc2626;
       --negative-soft: rgba(220, 38, 38, 0.09);
@@ -97,7 +97,7 @@ export function renderDashboardHtml(): string {
       font-size: 16px;
       line-height: 1;
       font-weight: 600;
-      letter-spacing: -0.01em;
+      letter-spacing: 0;
     }
 
     .nav-section-label {
@@ -119,6 +119,7 @@ export function renderDashboardHtml(): string {
     }
 
     .nav-item {
+      gap: 8px;
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -310,6 +311,8 @@ export function renderDashboardHtml(): string {
       transform: scale(0.98);
     }
 
+    button:focus-visible,
+    a:focus-visible,
     .btn:focus-visible,
     .input:focus-visible,
     .select:focus-visible,
@@ -388,6 +391,7 @@ export function renderDashboardHtml(): string {
     }
 
     .card {
+      min-width: 0;
       background-color: var(--bg-card);
       border: 1px solid var(--border-hairline);
       border-radius: var(--radius-card);
@@ -465,6 +469,12 @@ export function renderDashboardHtml(): string {
       color: var(--text-muted);
       font-variant-numeric: tabular-nums;
     }
+
+    .chart-wrap { overflow-x: auto; }
+    .chart-wrap svg { min-width: 640px; }
+    .stat-value { overflow-wrap: anywhere; }
+    .approval-actions { flex-wrap: wrap; }
+    .renewal-top { flex-wrap: wrap; }
 
     /* Spend vs Cap Chart */
     .chart-card {
@@ -769,6 +779,7 @@ export function renderDashboardHtml(): string {
 
     table {
       width: 100%;
+      min-width: 720px;
       border-collapse: collapse;
       font-size: 13px;
       line-height: 20px;
@@ -818,6 +829,7 @@ export function renderDashboardHtml(): string {
       font-family: var(--font-mono);
       font-size: 12px;
       color: var(--text-secondary);
+      white-space: nowrap;
     }
 
     .status-inline {
@@ -910,11 +922,7 @@ export function renderDashboardHtml(): string {
     }
 
     @media (max-width: 1024px) {
-      strong {
-      font-weight: 500;
-    }
-
-    .app-shell {
+      .app-shell {
         grid-template-columns: 1fr;
       }
       .sidebar {
@@ -940,7 +948,7 @@ export function renderDashboardHtml(): string {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }
       .primary-grid {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
       }
       .approval-slip {
         grid-template-columns: 1fr;
@@ -950,7 +958,11 @@ export function renderDashboardHtml(): string {
       }
     }
 
+    @media (prefers-reduced-motion: reduce) { * { transition: none; } }
+
     @media (max-width: 600px) {
+      .topbar, .card-header { align-items: flex-start; flex-direction: column; }
+      .chart-wrap { max-width: 100%; }
       .stats-grid {
         grid-template-columns: 1fr;
       }
@@ -1049,7 +1061,7 @@ export function renderDashboardHtml(): string {
       <div class="main-inner">
         <header class="topbar">
           <div class="topbar-left">
-            <h1 class="page-title" id="page-title">December 2026</h1>
+            <h1 class="page-title" id="page-title">Ledger</h1>
             <p class="page-subtitle" id="page-subtitle">Local spend gate, project aliases, and receipt ledger</p>
           </div>
           <div class="topbar-actions">
@@ -1057,7 +1069,7 @@ export function renderDashboardHtml(): string {
               <button type="button" class="month-step-btn" id="month-prev-btn" aria-label="Previous month">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
               </button>
-              <span class="month-step-value" id="month-display">2026-12</span>
+              <span class="month-step-value" id="month-display">—</span>
               <button type="button" class="month-step-btn" id="month-next-btn" aria-label="Next month">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
               </button>
@@ -1080,7 +1092,7 @@ export function renderDashboardHtml(): string {
             <div class="stat-meta" id="stat-pending-amount">$0.00 waiting review</div>
           </div>
           <div class="card stat-card">
-            <div class="stat-label">Upcoming conversions</div>
+            <div class="stat-label">Upcoming renewals</div>
             <div class="stat-value" id="stat-renewals">0</div>
             <div class="stat-meta" id="stat-renewals-meta">Next 14 days</div>
           </div>
@@ -1096,12 +1108,12 @@ export function renderDashboardHtml(): string {
           <div class="card chart-card">
             <div class="card-header">
               <h2 class="card-title">Project spend vs monthly cap</h2>
-              <span class="card-meta" id="chart-cap-meta">Combined cap $0.00</span>
+              <div class="toolbar-group"><select class="select" id="reporting-currency" aria-label="Chart currency"></select><span class="card-meta" id="chart-cap-meta"></span></div>
             </div>
             <div class="chart-legend">
               <span class="legend-item"><span class="legend-swatch" style="background:#0f766e"></span>Highest utilization</span>
               <span class="legend-item"><span class="legend-swatch" style="background:#525252"></span>Monthly spend</span>
-              <span class="legend-item"><span class="legend-swatch" style="background:#d4d4d8"></span>Remaining cap</span>
+              <span class="legend-item"><span class="legend-swatch" style="background:#d4d4d8"></span>Unspent cap</span>
             </div>
             <div class="chart-wrap" id="spend-chart"></div>
             <div class="vendor-strip">
@@ -1166,9 +1178,9 @@ export function renderDashboardHtml(): string {
           </div>
 
           <form id="create-alias-form" class="inline-form">
-            <input id="new-alias-project" class="input" type="text" placeholder="Project (e.g. tilltest)" required />
-            <input id="new-alias-vendor" class="input" type="text" placeholder="Vendor (e.g. Stripe)" required />
-            <input id="new-alias-purpose" class="input" type="text" placeholder="Purpose (optional)" />
+            <input id="new-alias-project" aria-label="Project" maxlength="120" class="input" type="text" placeholder="Project (e.g. tilltest)" required />
+            <input id="new-alias-vendor" aria-label="Vendor" maxlength="120" class="input" type="text" placeholder="Vendor (e.g. Stripe)" required />
+            <input id="new-alias-purpose" aria-label="Purpose" class="input" type="text" placeholder="Purpose (optional)" />
             <select id="new-alias-mode" class="select" aria-label="Alias mode">
               <option value="">Default mode</option>
               <option value="plus">Plus addressing</option>
@@ -1230,7 +1242,7 @@ export function renderDashboardHtml(): string {
         <section class="card section-hidden" id="section-policies">
           <div class="card-header">
             <h2 class="card-title">Spend policies</h2>
-            <span class="card-meta">Managed via CLI or MCP</span>
+            <span class="card-meta">Managed via CLI</span>
           </div>
           <div class="table-wrap">
             <table>
@@ -1253,14 +1265,28 @@ export function renderDashboardHtml(): string {
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script>
+  <script nonce="${csrfToken}">
     (function () {
+      async function request(url, options = {}) {
+        const res = await fetch(url, {...options, headers: {...options.headers,
+          'content-type': 'application/json', 'x-aliasledger-csrf': '${csrfToken}'}});
+        if (!res.ok) {
+          const error = await res.json().catch(() => ({}));
+          throw new Error(error.error || 'Request failed');
+        }
+        return res;
+      }
+      window.addEventListener('unhandledrejection', (event) => {
+        event.preventDefault();
+        showToast(event.reason?.message || 'Request failed');
+      });
       const state = {
         view: 'overview',
         month: '',
         data: null,
         aliasQuery: '',
         aliasProject: '',
+        currency: '',
       };
 
       const el = (id) => document.getElementById(id);
@@ -1278,7 +1304,8 @@ export function renderDashboardHtml(): string {
           .replace(/&/g, '&amp;')
           .replace(/</g, '&lt;')
           .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;');
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
       }
 
       function formatMoney(cents, currency) {
@@ -1286,7 +1313,7 @@ export function renderDashboardHtml(): string {
         const sign = cents < 0 ? '-' : '';
         const abs = Math.abs(cents);
         const sym = code === 'USD' ? '$' : code === 'EUR' ? '€' : code === 'GBP' ? '£' : code === 'JPY' ? '¥' : code === 'KRW' ? '₩' : code + ' ';
-        if (code === 'JPY' || code === 'KRW') {
+        if ((code === 'JPY' || code === 'KRW' || code === 'VND') && abs % 100 === 0) {
           return sign + sym + Math.round(abs / 100).toLocaleString('en-US');
         }
         return sign + sym + (abs / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -1294,7 +1321,12 @@ export function renderDashboardHtml(): string {
 
       function shortDate(iso) {
         if (!iso) return '—';
-        return String(iso).slice(0, 10);
+        return escapeHtml(String(iso).slice(0, 10));
+      }
+
+      function safeLink(value) {
+        try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url.href : ''; }
+        catch { return ''; }
       }
 
       function formatCycle(cycle) {
@@ -1322,7 +1354,9 @@ export function renderDashboardHtml(): string {
 
       function renderChart(summary) {
         const container = el('spend-chart');
-        const projects = summary.byProject || [];
+        const currency = state.currency;
+        const projects = (summary.byProject || []).filter(p => p.currency === currency);
+        el('vendor-strip-grid').innerHTML = '';
         if (projects.length === 0) {
           container.innerHTML = '<div class="empty-state">No project spend recorded for this month</div>';
           return;
@@ -1348,7 +1382,6 @@ export function renderDashboardHtml(): string {
         const labelX = 0;
         const barX = 112;
         const barMaxW = 380;
-        const valueX = barX + barMaxW + 16;
         const viewW = 640;
 
         const gridTicks = [0, 0.25, 0.5, 0.75, 1];
@@ -1357,7 +1390,7 @@ export function renderDashboardHtml(): string {
           const gx = barX + t * barMaxW;
           const val = Math.round((maxVal * t) / 100) * 100;
           gridSvg += '<line x1="' + gx.toFixed(1) + '" y1="0" x2="' + gx.toFixed(1) + '" y2="' + (svgHeight - bottomPad) + '" stroke="rgba(23,23,23,0.07)" stroke-width="1" />';
-          gridSvg += '<text x="' + gx.toFixed(1) + '" y="' + (svgHeight - 6) + '" text-anchor="middle" fill="#737373" font-family="var(--font-mono)" font-size="11">' + escapeHtml(formatMoney(val, summary.currency)) + '</text>';
+          gridSvg += '<text x="' + gx.toFixed(1) + '" y="' + (svgHeight - 6) + '" text-anchor="middle" fill="#737373" font-family="var(--font-mono)" font-size="11">' + escapeHtml(formatMoney(val, currency)) + '</text>';
         });
 
         let rowsSvg = '';
@@ -1369,7 +1402,8 @@ export function renderDashboardHtml(): string {
           const fill = idx === topIdx ? '#0f766e' : '#525252';
           const utilText = p.utilizationPercent != null ? p.utilizationPercent.toFixed(0) + '% of cap' : 'No cap';
 
-          rowsSvg += '<text x="' + labelX + '" y="' + (y + 16) + '" fill="#171717" font-size="13" font-weight="500">' + escapeHtml(p.projectName) + '</text>';
+          const projectLabel = p.projectName.length > 15 ? p.projectName.slice(0, 14) + '…' : p.projectName;
+          rowsSvg += '<text x="' + labelX + '" y="' + (y + 16) + '" fill="#171717" font-size="13" font-weight="500"><title>' + escapeHtml(p.projectName) + '</title>' + escapeHtml(projectLabel) + '</text>';
           rowsSvg += '<text x="' + labelX + '" y="' + (y + 32) + '" fill="#737373" font-family="var(--font-mono)" font-size="11">' + escapeHtml(utilText) + '</text>';
 
           if (cap != null) {
@@ -1391,7 +1425,7 @@ export function renderDashboardHtml(): string {
           gridSvg + rowsSvg + '</svg>';
 
         const vendorGrid = el('vendor-strip-grid');
-        const vendors = (summary.byVendor || []).slice(0, 6);
+        const vendors = (summary.byVendor || []).filter(v => v.currency === currency).slice(0, 6);
         if (vendors.length === 0) {
           vendorGrid.innerHTML = '<div class="card-meta">No vendor charges recorded</div>';
         } else {
@@ -1415,8 +1449,8 @@ export function renderDashboardHtml(): string {
           const dotClass = isUrgent ? 'dot-caution' : 'dot-pending';
           const badge = r.eventType === 'trial_end' ? 'Trial ends' : 'Renews';
           const dayLabel = r.daysUntil <= 0 ? 'Today' : ('In ' + r.daysUntil + 'd');
-          const cancelLink = r.cancelUrl
-            ? '<a class="link-quiet" href="' + escapeHtml(r.cancelUrl) + '" target="_blank" rel="noopener noreferrer">Cancel link</a>'
+          const cancelLink = safeLink(r.cancelUrl)
+            ? '<a class="link-quiet" href="' + escapeHtml(safeLink(r.cancelUrl)) + '" target="_blank" rel="noopener noreferrer">Cancel link</a>'
             : '';
           return '<div class="renewal-row">' +
             '<div class="renewal-main">' +
@@ -1438,9 +1472,7 @@ export function renderDashboardHtml(): string {
         }).join('');
       }
 
-      function renderApprovals(pending, history, summary) {
-        const capByProject = new Map();
-        (summary.byProject || []).forEach((p) => capByProject.set(p.projectName, p));
+      function renderApprovals(pending, history) {
 
         el('approvals-meta').textContent = pending.length + ' awaiting decision';
         const list = el('pending-approvals-list');
@@ -1448,10 +1480,6 @@ export function renderDashboardHtml(): string {
           list.innerHTML = '<div class="empty-state">No pending spend requests in the queue</div>';
         } else {
           list.innerHTML = pending.map((a) => {
-            const pInfo = capByProject.get(a.projectName);
-            const spent = pInfo ? pInfo.spentCents : 0;
-            const after = spent + a.amountCents;
-            const cap = pInfo && pInfo.monthlyCapCents != null ? formatMoney(pInfo.monthlyCapCents, a.currency) : 'No cap';
             return '<div class="approval-slip">' +
               '<div>' +
                 '<div class="approval-head">' +
@@ -1462,7 +1490,7 @@ export function renderDashboardHtml(): string {
                 '</div>' +
                 '<p class="approval-desc">' + escapeHtml(a.description) + '</p>' +
                 '<div class="approval-meta">' +
-                  '<span>Impact ' + escapeHtml(formatMoney(spent, a.currency)) + ' → ' + escapeHtml(formatMoney(after, a.currency)) + ' / ' + escapeHtml(cap) + '</span>' +
+                  '<span>' + escapeHtml(a.decisionReason || 'Awaiting owner review') + '</span>' +
                   (a.aliasAddress ? '<span>Alias ' + escapeHtml(a.aliasAddress) + '</span>' : '') +
                   '<span>Expires ' + escapeHtml(a.expiresAt.slice(11, 16)) + ' UTC</span>' +
                 '</div>' +
@@ -1540,7 +1568,7 @@ export function renderDashboardHtml(): string {
       }
 
       function renderReceiptsAndOtps(receipts, otps) {
-        el('receipts-meta').textContent = receipts.length + ' recorded';
+        el('receipts-meta').textContent = receipts.length + ' shown (up to 100 most recent)';
         const tbody = el('receipts-tbody');
         if (receipts.length === 0) {
           tbody.innerHTML = '<tr><td colspan="7" class="empty-state">No receipts recorded for this period</td></tr>';
@@ -1568,6 +1596,7 @@ export function renderDashboardHtml(): string {
                 '<div style="font-weight:500">' + escapeHtml(o.vendor) + (o.projectName ? ' · ' + escapeHtml(o.projectName) : '') + '</div>' +
                 '<div class="otp-code">' + escapeHtml(o.code) + '</div>' +
                 '<div class="card-meta">' + shortDate(o.receivedAt) + ' ' + escapeHtml(o.receivedAt.slice(11, 16)) + ' UTC</div>' +
+                '<div class="card-meta">' + (o.expiresAt ? (Date.parse(o.expiresAt) <= Date.now() ? 'Likely expired' : 'Estimated expiry: ' + escapeHtml(o.expiresAt.slice(11, 16)) + ' UTC') : 'Expiry unknown') + '</div>' +
               '</div>' +
               '<button type="button" class="btn btn-sm" data-copy-otp="' + escapeHtml(o.code) + '">Copy</button>' +
             '</div>'
@@ -1616,21 +1645,23 @@ export function renderDashboardHtml(): string {
         el('nav-alias-count').textContent = String(activeAliases.length);
         el('nav-receipt-count').textContent = String(data.receipts.length);
 
-        el('stat-spend').textContent = formatMoney(data.summary.totalSpentCents, data.summary.currency);
+        el('stat-spend').textContent = data.summary.byCurrency.map(t => formatMoney(t.totalSpentCents, t.currency)).join(' · ');
         el('stat-spend-delta').textContent = data.monthDeltaLabel;
         el('stat-pending').textContent = String(data.pendingApprovals.length);
-        el('stat-pending-amount').textContent = formatMoney(data.summary.pendingAmountCents, data.summary.currency) + ' awaiting review';
+        el('stat-pending-amount').textContent = data.summary.byCurrency.map(t => formatMoney(t.pendingAmountCents, t.currency)).join(' · ') + ' awaiting review';
         el('stat-renewals').textContent = String(data.upcomingRenewals.length);
         el('stat-aliases').textContent = String(activeAliases.length);
         el('stat-aliases-meta').textContent = 'Across ' + projectCount + (projectCount === 1 ? ' project' : ' projects');
 
-        el('chart-cap-meta').textContent = data.summary.totalMonthlyCapCents != null
-          ? 'Combined cap ' + formatMoney(data.summary.totalMonthlyCapCents, data.summary.currency)
-          : 'No monthly cap set';
+        const currencies = data.summary.byCurrency;
+        if (!currencies.some(t => t.currency === state.currency)) state.currency = currencies[0].currency;
+        el('reporting-currency').innerHTML = currencies.map(t => '<option value="' + escapeHtml(t.currency) + '"' + (t.currency === state.currency ? ' selected' : '') + '>' + escapeHtml(t.currency) + '</option>').join('');
+        const selected = currencies.find(t => t.currency === state.currency);
+        el('chart-cap-meta').textContent = (selected.totalMonthlyCapCents != null ? 'Project caps ' + formatMoney(selected.totalMonthlyCapCents, selected.currency) : 'No monthly cap set') + ' · Reserved ' + formatMoney(selected.reservedCents, selected.currency);
 
         renderChart(data.summary);
         renderRenewals(data.upcomingRenewals);
-        renderApprovals(data.pendingApprovals, data.recentDecisions, data.summary);
+        renderApprovals(data.pendingApprovals, data.recentDecisions);
         renderAliases(data.aliases);
         renderReceiptsAndOtps(data.receipts, data.recentOtps);
         renderPolicies(data.policies);
@@ -1638,11 +1669,12 @@ export function renderDashboardHtml(): string {
 
       async function loadDashboard(month) {
         const query = month ? ('?month=' + encodeURIComponent(month)) : '';
-        const res = await fetch('/api/dashboard' + query);
-        if (!res.ok) throw new Error('Failed to load dashboard');
+        const res = await request('/api/dashboard' + query);
         const data = await res.json();
         renderAll(data);
       }
+
+      el('reporting-currency').addEventListener('change', (event) => { state.currency = event.target.value; if (state.data) renderAll(state.data); });
 
       // Navigation
       document.querySelectorAll('[data-view]').forEach((node) => {
@@ -1665,17 +1697,13 @@ export function renderDashboardHtml(): string {
       });
 
       el('export-btn').addEventListener('click', async () => {
-        const res = await fetch('/api/export', {
+        const res = await request('/api/export', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ month: state.month }),
         });
         const payload = await res.json();
-        if (res.ok) {
-          showToast('Exported ' + payload.receiptCount + ' receipts to ' + payload.outDir);
-        } else {
-          showToast(payload.error || 'Export failed');
-        }
+        showToast('Exported ' + payload.receiptCount + ' receipts to ' + payload.outDir);
       });
 
       el('alias-search').addEventListener('input', (e) => {
@@ -1698,60 +1726,50 @@ export function renderDashboardHtml(): string {
         const vendor = el('new-alias-vendor').value.trim();
         const purpose = el('new-alias-purpose').value.trim();
         const mode = el('new-alias-mode').value || undefined;
-        const res = await fetch('/api/aliases', {
+        const res = await request('/api/aliases', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ project, vendor, purpose: purpose || undefined, mode }),
         });
         const payload = await res.json();
-        if (res.ok) {
-          el('create-alias-form').reset();
-          el('create-alias-form').classList.remove('open');
-          showToast((payload.reused ? 'Reused ' : 'Issued ') + payload.alias.address);
-          await loadDashboard(state.month);
-        } else {
-          showToast(payload.error || 'Could not create alias');
-        }
+        el('create-alias-form').reset();
+        el('create-alias-form').classList.remove('open');
+        showToast((payload.reused ? 'Reused ' : 'Issued ') + payload.alias.address);
+        await loadDashboard(state.month);
       });
 
       document.body.addEventListener('click', async (e) => {
         const approveRef = e.target.closest('[data-approve]')?.dataset.approve;
         if (approveRef) {
-          const res = await fetch('/api/approvals/' + encodeURIComponent(approveRef) + '/approve', {
+          await request('/api/approvals/' + encodeURIComponent(approveRef) + '/approve', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ reason: 'Approved in local dashboard' }),
           });
-          if (res.ok) {
-            showToast('Approved ' + approveRef);
-            await loadDashboard(state.month);
-          }
+          showToast('Approved ' + approveRef);
+          await loadDashboard(state.month);
           return;
         }
 
         const denyRef = e.target.closest('[data-deny]')?.dataset.deny;
         if (denyRef) {
-          const res = await fetch('/api/approvals/' + encodeURIComponent(denyRef) + '/deny', {
+          await request('/api/approvals/' + encodeURIComponent(denyRef) + '/deny', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ reason: 'Denied in local dashboard' }),
           });
-          if (res.ok) {
-            showToast('Denied ' + denyRef);
-            await loadDashboard(state.month);
-          }
+          showToast('Denied ' + denyRef);
+          await loadDashboard(state.month);
           return;
         }
 
         const revokeId = e.target.closest('[data-revoke]')?.dataset.revoke;
         if (revokeId) {
-          const res = await fetch('/api/aliases/' + encodeURIComponent(revokeId) + '/revoke', {
+          await request('/api/aliases/' + encodeURIComponent(revokeId) + '/revoke', {
             method: 'POST',
           });
-          if (res.ok) {
-            showToast('Revoked alias #' + revokeId);
-            await loadDashboard(state.month);
-          }
+          showToast('Revoked alias #' + revokeId);
+          await loadDashboard(state.month);
           return;
         }
 
@@ -1771,6 +1789,7 @@ export function renderDashboardHtml(): string {
         if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
         if (e.key === '/') {
           e.preventDefault();
+          setView('aliases');
           el('alias-search').focus();
         } else if (e.key === 'e' || e.key === 'E') {
           e.preventDefault();

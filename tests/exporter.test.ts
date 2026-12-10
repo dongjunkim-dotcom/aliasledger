@@ -63,7 +63,7 @@ describe('monthly tax bundle exporter', () => {
       expect(json.totalsByCurrency['USD']).toBe(4250);
 
       const md = fs.readFileSync(res.markdownPath, 'utf8');
-      expect(md).toContain('# Monthly Receipt Summary — December 2026');
+      expect(md).toContain('# Monthly receipt summary — December 2026');
       expect(md).toContain('$42.50');
       expect(md).toContain('INV-1001');
 

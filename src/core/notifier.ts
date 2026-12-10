@@ -1,4 +1,5 @@
 import type { ApprovalRecord, LedgerConfig } from '../db/types.js';
+import { httpUrl } from './validation.js';
 import { formatMoney } from './format.js';
 
 export interface NotificationDelivery {
@@ -10,7 +11,13 @@ export interface NotificationDelivery {
 
 export type FetchLike = (
   input: string,
-  init?: { method?: string; headers?: Record<string, string>; body?: string }
+  init?: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    signal?: AbortSignal;
+    redirect?: 'error';
+  },
 ) => Promise<{ ok: boolean; status: number }>;
 
 export interface SpendAlertPayload {
@@ -39,7 +46,9 @@ export function formatAlertSummary(payload: SpendAlertPayload): string {
     `Month spend: ${spent} / ${cap}`,
   ];
   if (payload.event === 'spend_approval_requested') {
-    lines.push(`CLI: aliasledger approve ${approval.refCode} | aliasledger deny ${approval.refCode}`);
+    lines.push(
+      `CLI: aliasledger approve ${approval.refCode} | aliasledger deny ${approval.refCode}`,
+    );
   }
   return lines.join('\n');
 }
@@ -47,76 +56,42 @@ export function formatAlertSummary(payload: SpendAlertPayload): string {
 export async function dispatchSpendNotification(
   config: LedgerConfig,
   payload: SpendAlertPayload,
-  fetchFn: FetchLike = globalThis.fetch as unknown as FetchLike
+  fetchFn: FetchLike = globalThis.fetch as unknown as FetchLike,
 ): Promise<NotificationDelivery[]> {
-  const deliveries: NotificationDelivery[] = [];
   const text = formatAlertSummary(payload);
-
-  if (config.telegramBotToken && config.telegramChatId) {
-    const url = `https://api.telegram.org/bot${config.telegramBotToken}/sendMessage`;
-    try {
-      const res = await fetchFn(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: config.telegramChatId,
-          text,
-          disable_web_page_preview: true,
-        }),
-      });
-      deliveries.push({ channel: 'telegram', ok: res.ok, statusCode: res.status });
-    } catch (error) {
-      deliveries.push({
-        channel: 'telegram',
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  if (config.slackWebhookUrl) {
-    try {
-      const res = await fetchFn(config.slackWebhookUrl, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text }),
-      });
-      deliveries.push({ channel: 'slack', ok: res.ok, statusCode: res.status });
-    } catch (error) {
-      deliveries.push({
-        channel: 'slack',
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  if (config.webhookUrl) {
-    try {
-      const res = await fetchFn(config.webhookUrl, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-aliasledger-event': payload.event,
-        },
-        body: JSON.stringify({
-          event: payload.event,
-          approval: payload.approval,
-          monthSpentCents: payload.monthSpentCents,
-          monthlyCapCents: payload.monthlyCapCents,
-          summary: text,
-          sentAt: new Date().toISOString(),
-        }),
-      });
-      deliveries.push({ channel: 'webhook', ok: res.ok, statusCode: res.status });
-    } catch (error) {
-      deliveries.push({
-        channel: 'webhook',
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  return deliveries;
+  const requests: Array<{ channel: NotificationDelivery['channel']; url: string; body: unknown }> =
+    [];
+  if (config.telegramBotToken && config.telegramChatId)
+    requests.push({
+      channel: 'telegram',
+      url:
+        'https://api.telegram.org/bot' +
+        encodeURIComponent(config.telegramBotToken) +
+        '/sendMessage',
+      body: { chat_id: config.telegramChatId, text, disable_web_page_preview: true },
+    });
+  if (config.slackWebhookUrl)
+    requests.push({ channel: 'slack', url: config.slackWebhookUrl, body: { text } });
+  if (config.webhookUrl)
+    requests.push({
+      channel: 'webhook',
+      url: config.webhookUrl,
+      body: { ...payload, summary: text, sentAt: new Date().toISOString() },
+    });
+  return Promise.all(
+    requests.map(async ({ channel, url, body }): Promise<NotificationDelivery> => {
+      try {
+        const res = await fetchFn(httpUrl(url, true), {
+          method: 'POST',
+          redirect: 'error',
+          signal: AbortSignal.timeout(5000),
+          headers: { 'content-type': 'application/json', 'x-aliasledger-event': payload.event },
+          body: JSON.stringify(body),
+        });
+        return { channel, ok: res.ok, statusCode: res.status };
+      } catch {
+        return { channel, ok: false, error: 'Notification delivery failed or timed out' };
+      }
+    }),
+  );
 }

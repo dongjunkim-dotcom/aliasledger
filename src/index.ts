@@ -10,3 +10,4 @@ export * from './core/format.js';
 export * from './core/demo.js';
 export * from './mcp/server.js';
 export * from './ui/server.js';
+export * from './version.js';

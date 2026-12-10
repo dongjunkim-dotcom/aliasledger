@@ -1,3 +1,4 @@
+import { validMoney } from './validation.js';
 const ZERO_DECIMAL_CURRENCIES = new Set(['JPY', 'KRW', 'VND']);
 
 export function formatMoney(amountCents: number, currency: string = 'USD'): string {
@@ -6,7 +7,7 @@ export function formatMoney(amountCents: number, currency: string = 'USD'): stri
   const absCents = Math.abs(amountCents);
   const symbol = currencySymbol(code);
 
-  if (ZERO_DECIMAL_CURRENCIES.has(code)) {
+  if (ZERO_DECIMAL_CURRENCIES.has(code) && absCents % 100 === 0) {
     const whole = Math.round(absCents / 100);
     const formatted = whole.toLocaleString('en-US');
     return `${isNegative ? '-' : ''}${symbol}${formatted}`;
@@ -42,13 +43,15 @@ export function parseAmountToCents(input: string | number): number {
     if (!Number.isFinite(input) || input < 0) {
       throw new Error(`Invalid amount: ${input}`);
     }
-    return Math.round(input * 100);
+    if (Math.abs(input * 100 - Math.round(input * 100)) > 0.000001)
+      throw new Error('Amount supports at most two decimal places');
+    return validMoney(Math.round(input * 100));
   }
-  const cleaned = input.trim().replace(/[$€£¥₩,\s]/g, '');
-  if (!/^\d+(\.\d{1,2})?$/.test(cleaned)) {
+  const cleaned = input.trim().replace(/^[$€£¥₩]\s*/, '');
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(\.\d{1,2})?$/.test(cleaned)) {
     throw new Error(`Invalid monetary amount: "${input}"`);
   }
-  return Math.round(Number(cleaned) * 100);
+  return validMoney(Math.round(Number(cleaned.replace(/,/g, '')) * 100));
 }
 
 export function formatShortDate(iso: string | null | undefined): string {

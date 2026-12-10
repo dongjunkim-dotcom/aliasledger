@@ -1,13 +1,16 @@
 import http from 'node:http';
+import crypto from 'node:crypto';
+import { ZodError } from 'zod';
+import { containedOutputDir, InputError, MAX_EMAIL_BYTES } from '../core/validation.js';
 import path from 'node:path';
 import { issueAlias } from '../core/alias.js';
-import { ingestEmail } from '../core/email-parser.js';
+import { ingestEmail, parseRawEml } from '../core/email-parser.js';
 import { exportTaxBundle } from '../core/exporter.js';
 import { formatMonthDelta, formatMonthLabel } from '../core/format.js';
 import { openLedgerDatabase } from '../db/connection.js';
 import { currentMonthKey, LedgerRepository } from '../db/repository.js';
 import type { AliasMode } from '../db/types.js';
-import { ALIASLEDGER_VERSION } from '../mcp/server.js';
+import { ALIASLEDGER_VERSION } from '../version.js';
 import { renderDashboardHtml } from './html.js';
 
 export interface StartUiServerOptions {
@@ -24,20 +27,37 @@ export interface UiServerHandle {
   close(): Promise<void>;
 }
 
-async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buf.length;
-    if (total > 2 * 1024 * 1024) {
-      throw new Error('Request body exceeds 2MB limit');
-    }
-    chunks.push(buf);
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  if (!raw) return {};
-  return JSON.parse(raw) as Record<string, unknown>;
+function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on('data', (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > MAX_EMAIL_BYTES) {
+        req.pause();
+        reject(new InputError('Request body exceeds 1 MiB', 413));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('error', () => reject(new InputError('Unable to read request body')));
+    req.on('aborted', () => reject(new InputError('Request was aborted')));
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        const value: unknown = raw.trim() ? JSON.parse(raw) : {};
+        if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error();
+        resolve(value as Record<string, unknown>);
+      } catch {
+        reject(new InputError('Body must be a JSON object'));
+      }
+    });
+  });
+}
+
+function tokenMatches(received: string, expected: string): boolean {
+  const hash = (s: string) => crypto.createHash('sha256').update(s).digest();
+  return crypto.timingSafeEqual(hash(received), hash(expected));
 }
 
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
@@ -51,16 +71,58 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
 
 export async function startUiServer(options: StartUiServerOptions = {}): Promise<UiServerHandle> {
   const host = options.host ?? '127.0.0.1';
+  if (host !== '127.0.0.1') throw new InputError('UI host must be 127.0.0.1');
   const port = options.port ?? 4310;
+  if (!Number.isInteger(port) || port < 0 || port > 65535)
+    throw new InputError('Port must be an integer from 0 to 65535');
   const conn = openLedgerDatabase(options.dataDir);
   const repo = new LedgerRepository(conn.db);
-  const html = renderDashboardHtml();
+  const csrfToken = crypto.randomBytes(32).toString('hex');
+  const requiredToken = process.env['ALIASLEDGER_INGEST_TOKEN'];
+  const html = renderDashboardHtml(csrfToken);
+  let actualPort = port;
 
-  const server = http.createServer(async (req, res) => {
+  const server = http.createServer({ maxHeaderSize: 16 * 1024 }, async (req, res) => {
+    res.setHeader('x-content-type-options', 'nosniff');
+    res.setHeader('x-frame-options', 'DENY');
+    res.setHeader('referrer-policy', 'no-referrer');
+    res.setHeader(
+      'content-security-policy',
+      "default-src 'none'; script-src 'nonce-" +
+        csrfToken +
+        "'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    );
     try {
+      const authority = '127.0.0.1:' + actualPort;
+      if (req.headers.host !== authority) throw new InputError('Host is not allowed', 403);
+      if (req.headers.origin && req.headers.origin !== 'http://' + authority)
+        throw new InputError('Origin is not allowed', 403);
+      if (req.headers['sec-fetch-site'] === 'cross-site')
+        throw new InputError('Cross-site request is not allowed', 403);
       const reqUrl = new URL(req.url ?? '/', `http://${host}:${port}`);
       const pathname = reqUrl.pathname;
       const method = (req.method ?? 'GET').toUpperCase();
+      if (method !== 'GET' && method !== 'POST') throw new InputError('Method not allowed', 405);
+      if (method === 'POST') {
+        if (
+          (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase() !==
+          'application/json'
+        )
+          throw new InputError('Content-Type must be application/json', 415);
+        if (Number(req.headers['content-length'] ?? 0) > MAX_EMAIL_BYTES)
+          throw new InputError('Request body exceeds 1 MiB', 413);
+        if (pathname === '/api/ingest') {
+          if (!requiredToken)
+            throw new InputError(
+              'HTTP ingest is disabled; configure ALIASLEDGER_INGEST_TOKEN',
+              503,
+            );
+          if (!tokenMatches(req.headers.authorization ?? '', 'Bearer ' + requiredToken))
+            throw new InputError('Unauthorized', 401);
+        } else if (!tokenMatches(String(req.headers['x-aliasledger-csrf'] ?? ''), csrfToken)) {
+          throw new InputError('Missing or invalid dashboard request token', 403);
+        }
+      }
 
       if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
         res.writeHead(200, {
@@ -75,18 +137,16 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         sendJson(res, 200, {
           ok: true,
           version: ALIASLEDGER_VERSION,
-          dataDir: conn.dataDir,
         });
         return;
       }
 
       if (method === 'GET' && pathname === '/api/dashboard') {
         const monthParam = reqUrl.searchParams.get('month');
-        const month =
-          monthParam && /^\d{4}-\d{2}$/.test(monthParam) ? monthParam : currentMonthKey();
+        const month = monthParam ?? currentMonthKey();
         const summary = repo.getSpendSummary({ month });
         const allApprovals = repo.listApprovals({ status: 'all', limit: 50 });
-        const pendingApprovals = allApprovals.filter((a) => a.status === 'pending');
+        const pendingApprovals = repo.listApprovals({ status: 'pending' });
         const recentDecisions = allApprovals.filter((a) => a.status !== 'pending').slice(0, 12);
         const upcomingRenewals = repo.listUpcomingRenewals(14);
         const aliases = repo.listAliases({ status: 'all' });
@@ -97,10 +157,9 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
 
         sendJson(res, 200, {
           monthLabel: formatMonthLabel(summary.month),
-          monthDeltaLabel: formatMonthDelta(
-            summary.totalSpentCents,
-            summary.previousMonthTotalSpentCents
-          ),
+          monthDeltaLabel: summary.currency
+            ? formatMonthDelta(summary.totalSpentCents!, summary.previousMonthTotalSpentCents!)
+            : 'Totals shown separately by currency',
           summary,
           pendingApprovals,
           recentDecisions,
@@ -138,6 +197,8 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         const project = typeof body['project'] === 'string' ? body['project'] : '';
         const vendor = typeof body['vendor'] === 'string' ? body['vendor'] : '';
         const purpose = typeof body['purpose'] === 'string' ? body['purpose'] : undefined;
+        if (body['mode'] !== undefined && body['mode'] !== 'plus' && body['mode'] !== 'domain')
+          throw new InputError('Invalid alias mode');
         const mode =
           body['mode'] === 'plus' || body['mode'] === 'domain'
             ? (body['mode'] as AliasMode)
@@ -161,12 +222,9 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
 
       if (method === 'POST' && pathname === '/api/export') {
         const body = await readJsonBody(req);
-        const month =
-          typeof body['month'] === 'string' && /^\d{4}-\d{2}$/.test(body['month'])
-            ? body['month']
-            : currentMonthKey();
+        const month = typeof body['month'] === 'string' ? body['month'] : currentMonthKey();
         const project = typeof body['project'] === 'string' ? body['project'] : undefined;
-        const outDir = path.join(conn.dataDir, 'exports', month);
+        const outDir = containedOutputDir(path.join(conn.dataDir, 'exports'), crypto.randomUUID());
         const exported = exportTaxBundle(repo, {
           month,
           outDir,
@@ -178,30 +236,27 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       }
 
       if (method === 'POST' && pathname === '/api/ingest') {
-        const requiredToken = process.env['ALIASLEDGER_INGEST_TOKEN'];
-        if (requiredToken) {
-          const authHeader = req.headers['authorization'] ?? '';
-          if (authHeader !== `Bearer ${requiredToken}`) {
-            sendJson(res, 401, { error: 'Unauthorized ingest token' });
-            return;
-          }
-        }
         const body = await readJsonBody(req);
         const result = ingestEmail(
           repo,
-          {
-            from: typeof body['from'] === 'string' ? body['from'] : undefined,
-            to: typeof body['to'] === 'string' ? body['to'] : undefined,
-            subject: typeof body['subject'] === 'string' ? body['subject'] : undefined,
-            date: typeof body['date'] === 'string' ? body['date'] : undefined,
-            messageId: typeof body['messageId'] === 'string' ? body['messageId'] : undefined,
-            text: typeof body['text'] === 'string' ? body['text'] : undefined,
-            html: typeof body['html'] === 'string' ? body['html'] : undefined,
-          },
+          typeof body['rawEml'] === 'string'
+            ? {
+                ...parseRawEml(body['rawEml']),
+                ...(typeof body['to'] === 'string' ? { to: body['to'] } : {}),
+              }
+            : {
+                from: typeof body['from'] === 'string' ? body['from'] : undefined,
+                to: typeof body['to'] === 'string' ? body['to'] : undefined,
+                subject: typeof body['subject'] === 'string' ? body['subject'] : undefined,
+                date: typeof body['date'] === 'string' ? body['date'] : undefined,
+                messageId: typeof body['messageId'] === 'string' ? body['messageId'] : undefined,
+                text: typeof body['text'] === 'string' ? body['text'] : undefined,
+                html: typeof body['html'] === 'string' ? body['html'] : undefined,
+              },
           {
             project: typeof body['project'] === 'string' ? body['project'] : undefined,
             source: 'webhook',
-          }
+          },
         );
         sendJson(res, 200, result);
         return;
@@ -209,19 +264,40 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
 
       sendJson(res, 404, { error: 'Not found' });
     } catch (error) {
-      sendJson(res, 400, {
-        error: error instanceof Error ? error.message : String(error),
+      const status =
+        error instanceof InputError
+          ? error.status
+          : error instanceof ZodError || error instanceof URIError
+            ? 400
+            : 500;
+      if (status === 413) res.setHeader('connection', 'close');
+      sendJson(res, status, {
+        error:
+          error instanceof InputError
+            ? error.message
+            : error instanceof URIError
+              ? 'Invalid URL encoding'
+              : error instanceof ZodError
+                ? 'Invalid email fields'
+                : 'Unable to complete request',
       });
     }
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(port, host, () => resolve());
-  });
-
+  server.requestTimeout = 30_000;
+  server.headersTimeout = 10_000;
+  server.keepAliveTimeout = 5000;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, host, () => resolve());
+    });
+  } catch (error) {
+    conn.close();
+    throw error;
+  }
   const addr = server.address();
-  const actualPort = typeof addr === 'object' && addr ? addr.port : port;
+  actualPort = typeof addr === 'object' && addr ? addr.port : port;
 
   return {
     url: `http://${host}:${actualPort}`,
@@ -231,6 +307,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
     async close() {
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
+        server.closeAllConnections();
       });
       conn.close();
     },

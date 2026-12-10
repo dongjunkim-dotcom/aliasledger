@@ -70,9 +70,12 @@ describe('deterministic email parser and ingestion', () => {
   it('extracts OTP verification codes and trial conversion dates', () => {
     const { conn, repo } = createTempRepo();
     try {
+      repo.setConfig({ baseEmail: 'builder@example.com' });
+      issueAlias(repo, { project: 'northstar', vendor: 'Resend' });
+      issueAlias(repo, { project: 'briefmark', vendor: 'Linear' });
       const otpEml = [
         'From: Resend <no-reply@resend.com>',
-        'To: builder+northstar-resend@gmail.com',
+        'To: builder+northstar-resend@example.com',
         'Subject: Your verification code is 739104',
         'Date: Thu, 10 Dec 2026 14:00:00 +0000',
         'Message-ID: <otp-739104@resend.com>',
@@ -89,7 +92,7 @@ describe('deterministic email parser and ingestion', () => {
 
       const trialRes = ingestEmail(repo, {
         from: 'Linear <billing@linear.app>',
-        to: 'builder+briefmark-linear@gmail.com',
+        to: 'builder+briefmark-linear@example.com',
         subject: 'Your 14-day free trial has started',
         date: '2026-12-01T12:00:00.000Z',
         text: 'Your free trial ends on December 15, 2026. After that you will be charged $16.00/mo. Cancel at https://linear.app/settings/billing',

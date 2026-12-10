@@ -6,6 +6,7 @@ import {
   type FetchLike,
   type NotificationDelivery,
 } from './notifier.js';
+import { InputError, validCurrency, validMoney } from './validation.js';
 
 export interface SpendApprovalRequestInput {
   project: string;
@@ -19,11 +20,11 @@ export interface SpendApprovalRequestInput {
   aliasAddress?: string;
   metadata?: Record<string, unknown>;
 }
-
 export interface SpendApprovalEvaluation {
   approval: ApprovalRecord;
   policy: PolicyRecord;
   monthSpentCents: number;
+  reservedCents: number;
   projectedMonthSpentCents: number;
   blockedByCap: boolean;
   autoApproved: boolean;
@@ -34,145 +35,105 @@ export interface SpendApprovalEvaluation {
 export async function evaluateSpendApproval(
   repo: LedgerRepository,
   input: SpendApprovalRequestInput,
-  options?: { fetchFn?: FetchLike; now?: Date }
+  options?: { fetchFn?: FetchLike; now?: Date },
 ): Promise<SpendApprovalEvaluation> {
   const now = options?.now ?? new Date();
-  repo.expireStaleApprovals(now.toISOString());
-
-  if (!Number.isInteger(input.amountCents) || input.amountCents < 0) {
-    throw new Error('amountCents must be a non-negative integer');
-  }
-
-  const project = repo.ensureProject(input.project);
-  const policy = repo.getEffectivePolicy(project.id);
-  const currency = (input.currency ?? policy.currency ?? 'USD').toUpperCase();
-  const billingCycle: BillingCycle = input.billingCycle ?? 'one_time';
-  const month = currentMonthKey(now);
-  const monthSpentCents = repo.getProjectMonthSpendCents(project.id, month);
-  const projectedMonthSpentCents = monthSpentCents + input.amountCents;
-
-  const expiresAt = new Date(
-    now.getTime() + Math.max(1, policy.approvalTtlMinutes) * 60 * 1000
-  ).toISOString();
-
-  const isTrial = billingCycle === 'trial' || (input.trialDays !== undefined && input.trialDays > 0);
-  const exceedsMonthlyCap =
-    policy.monthlyCapCents !== null &&
-    policy.monthlyCapCents >= 0 &&
-    projectedMonthSpentCents > policy.monthlyCapCents;
-
-  const qualifiesAutoApprove =
-    !exceedsMonthlyCap &&
-    !(isTrial && policy.requireApprovalForTrials) &&
-    policy.autoApproveUnderCents > 0 &&
-    input.amountCents <= policy.autoApproveUnderCents;
-
-  let approval: ApprovalRecord;
-  let blockedByCap = false;
-  let autoApproved = false;
-  let requiresHumanApproval = false;
-  let notifications: NotificationDelivery[] = [];
-
-  if (exceedsMonthlyCap) {
-    blockedByCap = true;
-    const reason = `Blocked: exceeds monthly cap of ${formatMoney(policy.monthlyCapCents!, currency)} (spent ${formatMoney(monthSpentCents, currency)}, requested ${formatMoney(input.amountCents, currency)})`;
-    approval = repo.createApproval({
+  const result = repo.transaction(() => {
+    repo.expireStaleApprovals(now.toISOString());
+    validMoney(input.amountCents);
+    if (
+      input.trialDays !== undefined &&
+      (!Number.isInteger(input.trialDays) || input.trialDays < 1 || input.trialDays > 365)
+    ) {
+      throw new InputError('Trial days must be an integer from 1 to 365');
+    }
+    const project = repo.ensureProject(input.project);
+    const policy = repo.getEffectivePolicy(project.id);
+    const currency = validCurrency(input.currency ?? policy.currency);
+    if (currency !== policy.currency)
+      throw new InputError(
+        'Request currency ' +
+          currency +
+          ' does not match policy currency ' +
+          policy.currency +
+          '; configure a matching project policy',
+      );
+    if (input.aliasAddress) {
+      const alias = repo.findAliasByAddress(input.aliasAddress);
+      if (!alias || alias.projectId !== project.id || alias.status !== 'active')
+        throw new InputError('Alias must be active and belong to the request project');
+    }
+    const month = currentMonthKey(now);
+    const monthSpentCents = repo.getProjectMonthSpendCents(project.id, month, currency);
+    const committed = repo.getProjectMonthCommitmentCents(project.id, month, currency);
+    const projectedMonthSpentCents = committed + input.amountCents;
+    const isTrial = input.billingCycle === 'trial' || input.trialDays !== undefined;
+    const blockedByCap =
+      policy.monthlyCapCents !== null && projectedMonthSpentCents > policy.monthlyCapCents;
+    const autoApproved =
+      !blockedByCap &&
+      !(isTrial && policy.requireApprovalForTrials) &&
+      policy.autoApproveUnderCents > 0 &&
+      input.amountCents <= policy.autoApproveUnderCents;
+    const requiresHumanApproval = !blockedByCap && !autoApproved;
+    const reason = blockedByCap
+      ? 'Blocked: exceeds monthly cap of ' +
+        formatMoney(policy.monthlyCapCents!, currency) +
+        ' (paid and reserved ' +
+        formatMoney(committed, currency) +
+        ', requested ' +
+        formatMoney(input.amountCents, currency) +
+        ')'
+      : autoApproved
+        ? 'Auto-approved at or below ' +
+          formatMoney(policy.autoApproveUnderCents, currency) +
+          ' threshold'
+        : isTrial && policy.requireApprovalForTrials
+          ? 'Trial conversion requires explicit owner approval'
+          : 'Exceeds auto-approve threshold of ' +
+            formatMoney(policy.autoApproveUnderCents, currency);
+    const approval = repo.createApproval({
       projectId: project.id,
       vendor: input.vendor,
       description: input.description,
       amountCents: input.amountCents,
       currency,
-      billingCycle,
-      trialDays: input.trialDays ?? null,
-      status: 'denied',
-      decisionMode: 'auto',
+      billingCycle: isTrial ? 'trial' : (input.billingCycle ?? 'one_time'),
+      trialDays: input.trialDays,
+      status: blockedByCap ? 'denied' : autoApproved ? 'approved' : 'pending',
+      decisionMode: requiresHumanApproval ? null : 'auto',
       decisionReason: reason,
-      decidedBy: 'policy-engine',
+      decidedBy: requiresHumanApproval ? null : 'policy-engine',
       requestedBy: input.requestedBy ?? 'agent',
-      aliasAddress: input.aliasAddress ?? null,
-      metadata: input.metadata ?? null,
+      aliasAddress: input.aliasAddress,
+      metadata: input.metadata,
       createdAt: now.toISOString(),
-      expiresAt,
-      decidedAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + policy.approvalTtlMinutes * 60_000).toISOString(),
+      decidedAt: requiresHumanApproval ? null : now.toISOString(),
     });
-
-    notifications = await dispatchSpendNotification(
-      repo.getConfig(),
-      {
-        event: 'spend_approval_blocked',
-        approval,
-        monthSpentCents,
-        monthlyCapCents: policy.monthlyCapCents,
-      },
-      options?.fetchFn
-    );
-  } else if (qualifiesAutoApprove) {
-    autoApproved = true;
-    const reason = `Auto-approved under ${formatMoney(policy.autoApproveUnderCents, currency)} threshold`;
-    approval = repo.createApproval({
-      projectId: project.id,
-      vendor: input.vendor,
-      description: input.description,
-      amountCents: input.amountCents,
-      currency,
-      billingCycle,
-      trialDays: input.trialDays ?? null,
-      status: 'approved',
-      decisionMode: 'auto',
-      decisionReason: reason,
-      decidedBy: 'policy-engine',
-      requestedBy: input.requestedBy ?? 'agent',
-      aliasAddress: input.aliasAddress ?? null,
-      metadata: input.metadata ?? null,
-      createdAt: now.toISOString(),
-      expiresAt,
-      decidedAt: now.toISOString(),
-    });
-  } else {
-    requiresHumanApproval = true;
-    const pendingReason = isTrial && policy.requireApprovalForTrials
-      ? 'Trial conversion requires explicit owner approval'
-      : `Exceeds auto-approve threshold of ${formatMoney(policy.autoApproveUnderCents, currency)}`;
-    approval = repo.createApproval({
-      projectId: project.id,
-      vendor: input.vendor,
-      description: input.description,
-      amountCents: input.amountCents,
-      currency,
-      billingCycle,
-      trialDays: input.trialDays ?? null,
-      status: 'pending',
-      decisionMode: null,
-      decisionReason: pendingReason,
-      decidedBy: null,
-      requestedBy: input.requestedBy ?? 'agent',
-      aliasAddress: input.aliasAddress ?? null,
-      metadata: input.metadata ?? null,
-      createdAt: now.toISOString(),
-      expiresAt,
-      decidedAt: null,
-    });
-
-    notifications = await dispatchSpendNotification(
-      repo.getConfig(),
-      {
-        event: 'spend_approval_requested',
-        approval,
-        monthSpentCents,
-        monthlyCapCents: policy.monthlyCapCents,
-      },
-      options?.fetchFn
-    );
-  }
-
-  return {
-    approval,
-    policy,
-    monthSpentCents,
-    projectedMonthSpentCents,
-    blockedByCap,
-    autoApproved,
-    requiresHumanApproval,
-    notifications,
-  };
+    return {
+      approval,
+      policy,
+      monthSpentCents,
+      reservedCents: committed - monthSpentCents,
+      projectedMonthSpentCents,
+      blockedByCap,
+      autoApproved,
+      requiresHumanApproval,
+    };
+  });
+  // Deliver after COMMIT so network calls cannot hold a database lock or undo a decision.
+  const notifications = result.autoApproved
+    ? []
+    : await dispatchSpendNotification(
+        repo.getConfig(),
+        {
+          event: result.blockedByCap ? 'spend_approval_blocked' : 'spend_approval_requested',
+          approval: result.approval,
+          monthSpentCents: result.monthSpentCents,
+          monthlyCapCents: result.policy.monthlyCapCents,
+        },
+        options?.fetchFn,
+      );
+  return { ...result, notifications };
 }

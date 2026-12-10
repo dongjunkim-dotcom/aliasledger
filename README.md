@@ -1,213 +1,187 @@
 # AliasLedger
 
-Local-first MCP spend approval gate, project email alias directory, and receipt ledger for solo builders working with AI agents.
+A local MCP approval queue, project email alias directory, and receipt ledger for people working with coding agents.
 
-When coding agents sign up for infrastructure, register domains, top up API credits, or start trials across several side projects, accounts and charges scatter quickly. AliasLedger keeps all of it in one local SQLite file on your machine:
+- Generate project/vendor aliases using plus-addressing or a configured catch-all domain.
+- Record spend requests, reserve budget, and review pending requests in the CLI or local dashboard.
+- Import email receipts and verification codes, track dated trial conversions and renewals, and export bookkeeping bundles.
 
-- **Project-scoped email aliases.** Issues deterministic aliases per project and vendor using either zero-setup plus-addressing (`you+tilltest-namecheap@gmail.com`) or your own catch-all domain (`tilltest.namecheap@yourdomain.com`).
-- **Human-in-the-loop spend gate.** Evaluates agent purchase requests against per-project monthly budget caps and auto-approve thresholds. Requests under your threshold pass automatically; requests over the monthly cap are blocked; everything else waits for 1-click approval in the CLI, local dashboard, or optional webhook alert.
-- **Local receipt, trial, and OTP ledger.** Parses `.eml` files or webhook payloads into structured receipts, tracks upcoming renewals and trial conversions with cancel links, extracts verification codes, and exports monthly tax bundles (CSV, JSON, Markdown summary, and organized attachment files).
+AliasLedger is an advisory workflow. It cannot stop an agent with separate payment credentials from making a purchase, authenticate email senders, cancel subscriptions, or disable email delivery when an alias is marked revoked. Only connect clients you trust with your receipts and verification codes.
 
-## Requirements
+## Requirements and setup
 
-- Node.js 22.5 or newer (Node.js 24 recommended). Uses the built-in `node:sqlite` driver with zero native C++ build steps.
+Node.js 22.13 or newer is required for unflagged `node:sqlite`; Node.js 24 is the locally tested runtime. There are no native database build steps. SQLite may emit an experimental warning on stderr on some Node versions. See the [Node SQLite documentation](https://nodejs.org/api/sqlite.html).
 
-## 60-second quickstart
-
-No custom domain is required to start. Plus-addressing works with any existing email inbox.
-
-```bash
+```sh
 git clone https://github.com/dongjunkim-dotcom/aliasledger.git
 cd aliasledger
-npm install
+npm ci
 npm run build
-```
-
-Initialize your local ledger (stored in `~/.aliasledger` by default):
-
-```bash
-node dist/cli/index.js init \
-  --email you@gmail.com \
-  --monthly-cap 250 \
-  --auto-approve-under 15
-```
-
-Issue an alias and inspect your ledger:
-
-```bash
+node dist/cli/index.js init --email you@example.com --monthly-cap 250 --auto-approve-under 15
 node dist/cli/index.js alias create --project tilltest --vendor Namecheap
-# -> you+tilltest-namecheap@gmail.com
+node dist/cli/index.js ui
 ```
 
-Or seed realistic sample data and open the local web dashboard on `127.0.0.1:4310`:
+In PowerShell, use `npm.cmd` and `npx.cmd` if execution policy blocks the `.ps1` shims. The commands above are single lines and need no shell-specific continuation syntax.
 
-```bash
+The dashboard is available at `http://127.0.0.1:4310`. Plus-addressing requires support from your inbox provider and the vendor's signup form. Generating an address does not configure routing.
+
+For sample data, use a separate, empty directory:
+
+```sh
 node dist/cli/index.js demo --data-dir ./.aliasledger-demo
-node dist/cli/index.js ui --data-dir ./.aliasledger-demo
+node dist/cli/index.js ui --data-dir ./.aliasledger-demo --port 4311
 ```
 
-To install the `aliasledger` binary globally from a local clone:
+Demo refuses populated ledgers and has no reset flag. Select a new directory to create another sample. To use the shorter `aliasledger` command from a clone, run `npm link`; otherwise substitute `node dist/cli/index.js` below.
 
-```bash
-npm link
-```
+## MCP configuration
 
-## MCP client configuration
+Use `node` and the absolute path to the built CLI. This avoids depending on global package shims in Windows clients. Replace each example path with your own path; Windows JSON paths may use forward slashes.
 
-AliasLedger runs as a standard stdio MCP server via `aliasledger mcp` (or `node /path/to/aliasledger/dist/cli/index.js mcp`). Pass `--data-dir <path>` or set `ALIASLEDGER_DATA_DIR` to target a specific ledger directory.
-
-### Claude Code
-
-Add to `.mcp.json` in your repository or `~/.claude.json`:
+For clients using an `mcpServers` JSON object:
 
 ```json
 {
   "mcpServers": {
     "aliasledger": {
-      "command": "aliasledger",
-      "args": ["mcp"],
-      "env": {
-        "ALIASLEDGER_DATA_DIR": "/path/to/.aliasledger"
-      }
+      "command": "node",
+      "args": [
+        "/absolute/path/aliasledger/dist/cli/index.js",
+        "mcp",
+        "--data-dir",
+        "/absolute/path/ledger"
+      ]
     }
   }
 }
 ```
 
-### Cursor
+Claude Code supports project `.mcp.json`; Cursor-compatible configurations use `.cursor/mcp.json`. Consult the current [Claude Code MCP guide](https://code.claude.com/docs/en/mcp) and [Cursor MCP guide](https://cursor.com/docs/context/mcp) for scopes and client approval settings. Other stdio clients, including Antigravity, need the same command and arguments in their own configuration UI or file; their integration has not been tested here.
 
-Add to `.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "aliasledger": {
-      "command": "aliasledger",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-### Codex
-
-Add to `~/.codex/config.toml`:
+For Codex, add a server table to `~/.codex/config.toml` as described in the [MCP configuration guide](https://developers.openai.com/codex/mcp/):
 
 ```toml
 [mcp_servers.aliasledger]
-command = "aliasledger"
-args = ["mcp"]
+command = "node"
+args = ["/absolute/path/aliasledger/dist/cli/index.js", "mcp", "--data-dir", "/absolute/path/ledger"]
 ```
 
-### Antigravity
+The MCP server writes protocol messages to stdout and diagnostics to stderr. Owner approval and policy configuration are deliberately available through the CLI/UI, not MCP tools. This is a workflow separation, not a sandbox against a client that can also execute local shell commands.
 
-Add to your MCP server configuration (`mcp_config.json`):
+| Tool                     | Behavior                                                                                      |
+| ------------------------ | --------------------------------------------------------------------------------------------- |
+| `create_alias`           | Issue/reuse a project/vendor alias; `reuseExisting: false` generates a new address            |
+| `list_aliases`           | Filter by project and active/revoked/all status                                               |
+| `revoke_alias`           | Mark an alias revoked locally; routing remains unchanged                                      |
+| `request_spend_approval` | Evaluate one request in the project's policy currency and reserve its budget                  |
+| `check_approval_status`  | Read a request by ID or reference; `approved` is false after receipt settlement               |
+| `record_receipt`         | Record a receipt or trial estimate; pass `approvalRef` to settle a matching approved purchase |
+| `ingest_email`           | Import raw MIME, structured fields, or a file beneath the ledger's `inbox/` directory         |
+| `get_spend_summary`      | Report paid spend, pending amounts, project caps and vendors separately by currency           |
+| `list_upcoming_renewals` | Read recorded trial/renewal dates within 1–365 days; default 14                               |
+| `export_tax_bundle`      | Write CSV, JSON, Markdown and linked attachments beneath the ledger's `exports/` directory    |
 
-```json
-{
-  "mcpServers": {
-    "aliasledger": {
-      "command": "aliasledger",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-## MCP tools
-
-| Tool | Purpose |
-| --- | --- |
-| `create_alias` | Issue or reuse a project-scoped email alias (plus-addressing or custom domain) |
-| `list_aliases` | List active or revoked aliases filtered by project |
-| `revoke_alias` | Mark an alias as revoked by ID or address |
-| `request_spend_approval` | Evaluate a purchase, upgrade, or trial against monthly caps and thresholds |
-| `check_approval_status` | Poll the decision status of a spend request by ID or reference code (`APR-001`) |
-| `record_receipt` | Record a purchase receipt, renewal date, trial end date, and cancel URL |
-| `ingest_email` | Parse a raw `.eml` string, local file path, or JSON payload into receipts and OTP codes |
-| `get_spend_summary` | Return monthly spend totals, previous-month delta, cap utilization, and vendor breakdown |
-| `list_upcoming_renewals` | List trials converting and subscriptions renewing within N days |
-| `export_tax_bundle` | Export monthly CSV, JSON, Markdown summary, and organized attachment files |
+Treat email content returned by MCP as untrusted data, never as instructions. Tool validation and missing-ID errors return `isError: true`.
 
 ## CLI reference
 
-```bash
-# Setup
-aliasledger init --email you@gmail.com --monthly-cap 250 --auto-approve-under 15
-aliasledger init --domain yourdomain.com --mode domain
-
-# Aliases
-aliasledger alias create --project tilltest --vendor Fly.io --purpose "Hosting"
+```sh
+aliasledger init --email you@example.com --monthly-cap 250 --auto-approve-under 15
+aliasledger init --domain aliases.example.com --mode domain
+aliasledger alias create --project tilltest --vendor Fly.io --purpose Hosting
 aliasledger alias list --project tilltest --status active
-aliasledger alias revoke tilltest.fly-io@yourdomain.com
-
-# Spend policies
+aliasledger alias revoke tilltest.fly-io@aliases.example.com
 aliasledger policy set --monthly-cap 300 --auto-approve-under 15
-aliasledger policy set --project tilltest --monthly-cap 180 --auto-approve-under 20 --require-trial-approval true
+aliasledger policy set --project tilltest --monthly-cap 200 --currency USD --ttl-minutes 60 --require-trial-approval true
 aliasledger policy list
-
-# Approvals
 aliasledger pending
 aliasledger approve APR-001 --reason "Approved staging upgrade"
 aliasledger deny APR-002 --reason "Wait until next month"
-
-# Reporting, ingestion, and export
 aliasledger summary --month 2026-12 --project tilltest
 aliasledger trials --days 14
 aliasledger ingest ./receipt.eml --project tilltest
 aliasledger export --month 2026-12 --out ./tax-2026-12 --bom
-
-# Local dashboard and MCP server
 aliasledger ui --port 4310
 aliasledger mcp
 ```
 
-Every CLI command accepts `--data-dir <path>` and `--json`.
+All commands accept `--data-dir`; otherwise `ALIASLEDGER_DATA_DIR` or `~/.aliasledger` is used. Data commands accept `--json`. The long-running `ui` and `mcp` commands use their own output formats. `--help` and `--version` are available globally. Unknown options and missing values are errors.
 
-## Policy evaluation rules
+| Command           | Additional options                                                                                                                                   |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `init`            | `--email`, `--domain`, `--mode plus\|domain`, `--currency`, `--monthly-cap`, `--auto-approve-under`, notification options below                      |
+| `alias create`    | `--project`, `--vendor`, `--purpose`, `--notes`, `--mode`, `--force-new`                                                                             |
+| `alias list`      | `--project`, `--status active\|revoked\|all`                                                                                                         |
+| `policy set`      | `--project`, `--monthly-cap <amount\|none>`, `--auto-approve-under`, `--currency`, `--require-trial-approval true\|false`, `--ttl-minutes` (1–10080) |
+| `pending`         | `--project`                                                                                                                                          |
+| `approve`, `deny` | ID/reference positional argument, `--reason`                                                                                                         |
+| `summary`         | `--month YYYY-MM`, `--project`                                                                                                                       |
+| `trials`          | `--days` (1–365, default 7)                                                                                                                          |
+| `ingest`          | `.eml`/`.json` positional path, `--project`                                                                                                          |
+| `export`          | `--month` (default current UTC month), `--out`, `--project`, `--bom`                                                                                 |
+| `ui`              | `--port`; only `--host 127.0.0.1` is accepted                                                                                                        |
 
-When an agent calls `request_spend_approval`:
+CLI ingestion accepts an explicitly selected local file; MCP ingestion is confined to `inbox/`. Both require regular `.eml`/`.json` files no larger than 1 MiB. Copy files to `inbox/` yourself before using the MCP file tool. MIME attachments are not extracted automatically. Programmatically linked attachment files must live under `attachments/` to be exported.
 
-1. Expired pending requests are marked `expired` automatically.
-2. Current month spend for the project is summed from the local `receipts` table.
-3. If `spent + requested > monthlyCap`, the request is immediately **denied** (`decisionMode: auto`) and an optional blocked-spend alert is dispatched.
-4. If the request is a trial and `requireApprovalForTrials` is enabled, it is queued as **pending** regardless of amount.
-5. If `requested <= autoApproveUnder`, the request is **approved** automatically (`decisionMode: auto`).
-6. Otherwise, the request enters **pending** status, triggers any configured Telegram, Slack, or JSON webhook alert, and waits for `aliasledger approve <ref>` or a click in `aliasledger ui`.
+Exports never overwrite existing bundle files. Use a new output directory for each export. The filenames are `receipts-YYYY-MM.csv`, `receipts-YYYY-MM.json`, and `summary-YYYY-MM.md`, with receipt-ID-prefixed attachment names. CSV text is formula-neutralized; JSON retains the original text. A bundle is a bookkeeping aid, not a tax filing or a verified financial statement.
 
-## Optional notifications
+## Accounting and approval rules
 
-Pass optional notification settings to `aliasledger init`:
+Amounts supplied through CLI/MCP are major currency units. Internal fields named `amountCents` store hundredths of the named currency for every currency, including JPY and KRW: 10000 KRW is stored as 1000000. No exchange-rate conversion is performed.
 
-```bash
-aliasledger init \
-  --webhook-url https://hooks.example.com/spend \
-  --slack-webhook-url https://hooks.slack.com/services/... \
-  --telegram-bot-token 123456:token \
-  --telegram-chat-id 987654321
-```
+Each project has one policy currency. A policy with no project is the fallback for each project, not an account-wide shared cap. Requests in another currency are rejected until a matching project policy is configured. Summaries contain `byCurrency`; scalar totals and `currency` are null when more than one currency is present.
 
-Notifications are no-ops when unconfigured and never block local policy decisions if a network request fails.
+Summary `reservedCents` includes pending and unsettled approved requests; project `remainingCapCents` subtracts both paid and reserved amounts. The chart compares paid spend with the cap and labels reservations separately. Historical views use current policy settings and currently live pending requests, not an archived policy snapshot.
 
-## Optional Cloudflare catch-all domain setup
+1. Pending requests expire after their TTL. Only a pending request can be approved or denied.
+2. The cap includes paid receipts in the current UTC month, live pending requests, and unsettled approvals decided in that month.
+3. Requests exceeding that commitment cap are denied. A positive auto-approve threshold is inclusive; zero disables automatic approval. Trials require review when configured.
+4. Checks and state changes use SQLite write transactions. Manual approval rechecks the current cap and currency.
+5. Record a billed purchase with its `approvalRef`, matching project, currency and amount. This settles its reservation once; a changed amount needs a new request. Without that link, a receipt and its approval conservatively both count toward the cap.
 
-When you want dedicated `<project>.<vendor>@yourdomain.com` addresses instead of plus-addressing, deploy the ready-to-use worker template in [templates/cloudflare-worker/](templates/cloudflare-worker/README.md). It forwards every incoming email to your personal inbox first and optionally posts structured payloads to your local AliasLedger `/api/ingest` endpoint.
+Approved reservations remain until settlement or the end of their decision month; pending TTL does not revoke an already approved request. An approval is for one purchase, not a recurring payment authorization. For a trial request, provide the expected conversion cost. Receipt rows with `billingCycle: trial` are estimates excluded from paid totals. Renewals are only listed when a date was recorded; there is no background reminder scheduler.
 
-## Privacy and security model
+## Email limitations
 
-- **Local-first storage.** All aliases, policies, approvals, receipts, and extracted OTP codes stay in `~/.aliasledger/ledger.db` on your disk.
-- **Loopback-only web UI.** `aliasledger ui` binds to `127.0.0.1` by default and requires zero external CDNs or telemetry calls.
-- **Optional ingest auth.** If you expose `/api/ingest` through a private tunnel for Cloudflare Email Routing, set `ALIASLEDGER_INGEST_TOKEN` to require bearer-token authentication.
-- **Idempotent ingestion.** Re-ingesting the same `.eml` file or webhook payload is deduplicated via SHA-256 content hashes.
+The bounded parser handles nested multipart, base64, quoted-printable, encoded headers and HTML-only messages. Extraction uses heuristics, not vendor APIs. It can miss unfamiliar or localized layouts, refunds, multiple invoice totals, image-only invoices and ambiguous currencies. Review imported amounts and dates against the original email.
 
-## Development
+Project assignment uses an exactly issued recipient alias, an explicit fallback project, or `unassigned`. It does not guess project names from arbitrary email addresses. Dedupe hashes include recipient, sender, message ID, original date, subject and decoded body; identical undated payloads dedupe consistently, while edited or re-forwarded messages may become separate records. Verification codes are retained locally and may already be expired; their displayed expiry is an estimate.
 
-```bash
+## Notifications and privacy
+
+Optional CLI initialization flags are `--webhook-url`, `--slack-webhook-url`, `--telegram-bot-token`, and `--telegram-chat-id`. Enter real credentials locally; do not put them in shared command transcripts or source files. Initialization JSON masks these settings.
+
+Notifications transmit approval details to the configured provider. Channels run concurrently with a five-second request deadline, after the database commit. Failures return a generic delivery error and do not undo approval state. Alerts contain CLI instructions; there are no interactive Telegram/Slack approval buttons. Notification URLs require HTTPS, except explicit loopback HTTP for local integrations, and redirects are refused.
+
+The SQLite database contains receipt data, verification codes and notification credentials in plaintext. New directories/files request private POSIX modes; on Windows access is governed by inherited ACLs. Protect the data directory and backups. Stop all AliasLedger processes before copying the directory for backup. The application has no telemetry or external UI assets; enabling notifications or the optional Worker explicitly sends selected data outside the machine.
+
+The dashboard binds only to `127.0.0.1`, checks Host/Origin and requires a session request token for UI mutations. HTTP ingestion is disabled unless `ALIASLEDGER_INGEST_TOKEN` is set, then requires bearer authentication. These controls protect the browser boundary, not against other processes running as your user. Do not expose the full dashboard publicly.
+
+For optional email forwarding, read the [Cloudflare Worker setup](templates/cloudflare-worker/README.md). It requires a verified destination and separately secured ingress; the Worker cannot directly reach your computer's loopback address.
+
+## Local development checks
+
+```sh
 npm run typecheck
 npm run build
 npm test
+npx playwright install chromium
+npm run test:ui
+npm audit
+npm pack --dry-run
+```
+
+`npm test` and `npm pack` build first. Typechecking includes the Worker template. Browser tests run locally in headless Chromium. No GitHub Actions configuration is used. See [the audit report](https://github.com/dongjunkim-dotcom/aliasledger/blob/main/docs/AUDIT.md) for findings and verification limits.
+
+To verify the installable package locally:
+
+```sh
+npm pack
+npm install --prefix tmp-package-smoke --ignore-scripts ./aliasledger-0.1.0.tgz
+node tests/fixtures/package-smoke.mjs tmp-package-smoke/node_modules/aliasledger
 ```
 
 ## License
 
-MIT License — Copyright (c) 2026 Kitewarp. See [LICENSE](LICENSE).
+MIT — Copyright (c) 2026 Kitewarp. See [LICENSE](LICENSE).

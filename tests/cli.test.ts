@@ -75,7 +75,7 @@ describe('CLI commands end-to-end', () => {
     expect(demoSummary.aliases).toBe(8);
 
     const pendingJson = JSON.parse(
-      runCliCmd(['pending', '--data-dir', demoDir, '--json'])
+      runCliCmd(['pending', '--data-dir', demoDir, '--json']),
     ) as Array<{ refCode: string }>;
     expect(pendingJson.length).toBe(2);
 
@@ -97,9 +97,9 @@ describe('CLI commands end-to-end', () => {
 
     const month = new Date().toISOString().slice(0, 7);
     const exportJson = JSON.parse(
-      runCliCmd(['export', '--data-dir', demoDir, '--month', month, '--out', exportDir, '--json'])
+      runCliCmd(['export', '--data-dir', demoDir, '--month', month, '--out', exportDir, '--json']),
     ) as { csvPath: string; receiptCount: number };
     expect(exportJson.receiptCount).toBeGreaterThan(0);
     expect(fs.existsSync(exportJson.csvPath)).toBe(true);
-  });
+  }, 30000);
 });

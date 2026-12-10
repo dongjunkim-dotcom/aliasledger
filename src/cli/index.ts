@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-import fs from 'node:fs';
 import path from 'node:path';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { readEmailFile, InputError } from '../core/validation.js';
 import { issueAlias } from '../core/alias.js';
 import { seedDemoData } from '../core/demo.js';
 import { ingestEmail } from '../core/email-parser.js';
@@ -15,13 +17,13 @@ import {
 import { openLedgerDatabase, resolveDataDir } from '../db/connection.js';
 import { currentMonthKey, LedgerRepository } from '../db/repository.js';
 import type { AliasMode, AliasStatus } from '../db/types.js';
-import { ALIASLEDGER_VERSION, runStdioMcpServer } from '../mcp/server.js';
+import { ALIASLEDGER_VERSION } from '../version.js';
 import { startUiServer } from '../ui/server.js';
 import { getBooleanFlag, getNumberFlag, getStringFlag, parseCliArgs } from './args.js';
 
 function printTable(headers: string[], rows: string[][]): void {
   const widths = headers.map((h, idx) =>
-    Math.max(h.length, ...rows.map((r) => (r[idx] ?? '').length))
+    Math.max(h.length, ...rows.map((r) => (r[idx] ?? '').length)),
   );
   const formatRow = (cols: string[]) =>
     cols.map((col, idx) => col.padEnd(widths[idx] ?? col.length)).join('  ');
@@ -74,6 +76,49 @@ function outputJson(data: unknown): void {
 
 export async function runCli(argv: string[]): Promise<void> {
   const { positionals, flags } = parseCliArgs(argv);
+  const commandKey = positionals[0] ?? '';
+  const allowed: Record<string, string[]> = {
+    init: [
+      'email',
+      'domain',
+      'mode',
+      'currency',
+      'webhook-url',
+      'slack-webhook-url',
+      'telegram-bot-token',
+      'telegram-chat-id',
+      'monthly-cap',
+      'auto-approve-under',
+    ],
+    alias: ['project', 'vendor', 'purpose', 'notes', 'mode', 'force-new', 'status'],
+    policy: [
+      'project',
+      'monthly-cap',
+      'auto-approve-under',
+      'currency',
+      'require-trial-approval',
+      'ttl-minutes',
+    ],
+    pending: ['project'],
+    approve: ['reason'],
+    deny: ['reason'],
+    summary: ['project', 'month'],
+    trials: ['days'],
+    ingest: ['project'],
+    export: ['month', 'out', 'project', 'bom'],
+    demo: [],
+    ui: ['host', 'port'],
+    mcp: [],
+  };
+  for (const key of Object.keys(flags)) {
+    if (!['help', 'version', 'data-dir', 'json', ...(allowed[commandKey] ?? [])].includes(key))
+      throw new InputError('Unknown option --' + key);
+    if (
+      flags[key] === true &&
+      !['help', 'version', 'json', 'force-new', 'bom', 'require-trial-approval'].includes(key)
+    )
+      throw new InputError('Option --' + key + ' requires a value');
+  }
   const jsonMode = getBooleanFlag(flags, 'json') ?? false;
   const dataDir = getStringFlag(flags, 'data-dir');
 
@@ -89,6 +134,7 @@ export async function runCli(argv: string[]): Promise<void> {
   }
 
   if (command === 'mcp') {
+    const { runStdioMcpServer } = await import('../mcp/server.js');
     await runStdioMcpServer(dataDir);
     return;
   }
@@ -111,13 +157,9 @@ export async function runCli(argv: string[]): Promise<void> {
   }
 
   if (command === 'demo') {
+    if (!dataDir)
+      throw new InputError('Demo requires --data-dir pointing to an empty demonstration ledger');
     const targetDir = resolveDataDir(dataDir);
-    const reset = getBooleanFlag(flags, 'reset') ?? false;
-    if (reset && fs.existsSync(targetDir)) {
-      fs.rmSync(path.join(targetDir, 'ledger.db'), { force: true });
-      fs.rmSync(path.join(targetDir, 'ledger.db-wal'), { force: true });
-      fs.rmSync(path.join(targetDir, 'ledger.db-shm'), { force: true });
-    }
     const conn = openLedgerDatabase(targetDir);
     try {
       const summary = seedDemoData(conn);
@@ -126,7 +168,7 @@ export async function runCli(argv: string[]): Promise<void> {
       } else {
         process.stdout.write(`Seeded demo ledger in ${summary.dataDir}\n`);
         process.stdout.write(
-          `Projects: ${summary.projects}  Aliases: ${summary.aliases}  Approvals: ${summary.approvals}  Receipts: ${summary.receipts}  OTPs: ${summary.otps}\n`
+          `Projects: ${summary.projects}  Aliases: ${summary.aliases}  Approvals: ${summary.approvals}  Receipts: ${summary.receipts}  OTPs: ${summary.otps}\n`,
         );
         process.stdout.write('Next: run "aliasledger pending" or "aliasledger ui"\n');
       }
@@ -153,8 +195,7 @@ export async function runCli(argv: string[]): Promise<void> {
         const monthlyCapRaw = getStringFlag(flags, 'monthly-cap');
         const autoApproveRaw = getStringFlag(flags, 'auto-approve-under');
 
-        const aliasMode: AliasMode =
-          modeFlag ?? (domain ? 'domain' : repo.getConfig().aliasMode);
+        const aliasMode: AliasMode = modeFlag ?? (domain ? 'domain' : repo.getConfig().aliasMode);
         if (aliasMode !== 'plus' && aliasMode !== 'domain') {
           throw new Error('Invalid --mode value. Expected "plus" or "domain"');
         }
@@ -175,17 +216,29 @@ export async function runCli(argv: string[]): Promise<void> {
           policy = repo.setPolicy({
             projectName: null,
             monthlyCapCents:
-              monthlyCapRaw !== undefined ? parseAmountToCents(monthlyCapRaw) : policy?.monthlyCapCents ?? 25000,
+              monthlyCapRaw !== undefined
+                ? parseAmountToCents(monthlyCapRaw)
+                : (policy?.monthlyCapCents ?? 25000),
             autoApproveUnderCents:
               autoApproveRaw !== undefined
                 ? parseAmountToCents(autoApproveRaw)
-                : policy?.autoApproveUnderCents ?? 1500,
+                : (policy?.autoApproveUnderCents ?? 1500),
             currency: config.defaultCurrency,
           });
         }
 
         if (jsonMode) {
-          outputJson({ dataDir: conn.dataDir, config, defaultPolicy: policy });
+          outputJson({
+            dataDir: conn.dataDir,
+            config: {
+              ...config,
+              webhookUrl: config.webhookUrl ? '[configured]' : null,
+              slackWebhookUrl: config.slackWebhookUrl ? '[configured]' : null,
+              telegramBotToken: config.telegramBotToken ? '[configured]' : null,
+              telegramChatId: config.telegramChatId ? '[configured]' : null,
+            },
+            defaultPolicy: policy,
+          });
         } else {
           process.stdout.write(`Initialized AliasLedger at ${conn.dataDir}\n`);
           process.stdout.write(`Alias mode: ${config.aliasMode}\n`);
@@ -195,10 +248,10 @@ export async function runCli(argv: string[]): Promise<void> {
             process.stdout.write(`Base email: ${config.baseEmail}\n`);
           }
           process.stdout.write(
-            `Default monthly cap: ${policy.monthlyCapCents !== null ? formatMoney(policy.monthlyCapCents, policy.currency) : 'None'}\n`
+            `Default monthly cap: ${policy.monthlyCapCents !== null ? formatMoney(policy.monthlyCapCents, policy.currency) : 'None'}\n`,
           );
           process.stdout.write(
-            `Auto-approve under: ${formatMoney(policy.autoApproveUnderCents, policy.currency)}\n`
+            `Auto-approve under: ${formatMoney(policy.autoApproveUnderCents, policy.currency)}\n`,
           );
         }
         break;
@@ -211,7 +264,7 @@ export async function runCli(argv: string[]): Promise<void> {
           const vendor = getStringFlag(flags, 'vendor');
           if (!project || !vendor) {
             throw new Error(
-              'Usage: aliasledger alias create --project <name> --vendor <name> [--purpose <text>] [--mode plus|domain]'
+              'Usage: aliasledger alias create --project <name> --vendor <name> [--purpose <text>] [--mode plus|domain]',
             );
           }
           const mode = getStringFlag(flags, 'mode') as AliasMode | undefined;
@@ -232,7 +285,7 @@ export async function runCli(argv: string[]): Promise<void> {
             const label = res.reused ? 'Reused existing alias' : 'Issued alias';
             process.stdout.write(`${label}: ${res.alias.address}\n`);
             process.stdout.write(
-              `ID: ${res.alias.id}  Project: ${res.alias.projectName}  Vendor: ${res.alias.vendor}  Mode: ${res.alias.mode}\n`
+              `ID: ${res.alias.id}  Project: ${res.alias.projectName}  Vendor: ${res.alias.vendor}  Mode: ${res.alias.mode}\n`,
             );
           }
           break;
@@ -241,6 +294,8 @@ export async function runCli(argv: string[]): Promise<void> {
         if (sub === 'list') {
           const project = getStringFlag(flags, 'project');
           const status = (getStringFlag(flags, 'status') ?? 'active') as AliasStatus | 'all';
+          if (!['active', 'revoked', 'all'].includes(status))
+            throw new InputError('Invalid alias status');
           const aliases = repo.listAliases({ project, status });
           if (jsonMode) {
             outputJson(aliases);
@@ -256,7 +311,7 @@ export async function runCli(argv: string[]): Promise<void> {
                 a.address,
                 a.mode,
                 a.status,
-              ])
+              ]),
             );
           }
           break;
@@ -315,7 +370,7 @@ export async function runCli(argv: string[]): Promise<void> {
             const scope = updated.projectName ?? 'Global default';
             process.stdout.write(`Updated policy for ${scope}\n`);
             process.stdout.write(
-              `Monthly cap: ${updated.monthlyCapCents !== null ? formatMoney(updated.monthlyCapCents, updated.currency) : 'None'}  Auto-approve under: ${formatMoney(updated.autoApproveUnderCents, updated.currency)}  Trial approval: ${updated.requireApprovalForTrials ? 'required' : 'optional'}  TTL: ${updated.approvalTtlMinutes}m\n`
+              `Monthly cap: ${updated.monthlyCapCents !== null ? formatMoney(updated.monthlyCapCents, updated.currency) : 'None'}  Auto-approve under: ${formatMoney(updated.autoApproveUnderCents, updated.currency)}  Trial approval: ${updated.requireApprovalForTrials ? 'required' : 'optional'}  TTL: ${updated.approvalTtlMinutes}m\n`,
             );
           }
           break;
@@ -336,7 +391,7 @@ export async function runCli(argv: string[]): Promise<void> {
                 formatMoney(p.autoApproveUnderCents, p.currency),
                 p.requireApprovalForTrials ? 'Require approval' : 'Follow threshold',
                 `${p.approvalTtlMinutes}m`,
-              ])
+              ]),
             );
           }
           break;
@@ -362,7 +417,7 @@ export async function runCli(argv: string[]): Promise<void> {
               formatMoney(a.amountCents, a.currency),
               a.billingCycle.replace('_', ' '),
               a.description.slice(0, 48),
-            ])
+            ]),
           );
         }
         break;
@@ -375,16 +430,15 @@ export async function runCli(argv: string[]): Promise<void> {
           throw new Error(`Usage: aliasledger ${command} <id|ref> [--reason <text>]`);
         }
         const reason = getStringFlag(flags, 'reason');
-        const decided = repo.decideApproval(
-          target,
-          command === 'approve' ? 'approved' : 'denied',
-          { reason, decidedBy: 'cli-owner' }
-        );
+        const decided = repo.decideApproval(target, command === 'approve' ? 'approved' : 'denied', {
+          reason,
+          decidedBy: 'cli-owner',
+        });
         if (jsonMode) {
           outputJson(decided);
         } else {
           process.stdout.write(
-            `${decided.refCode} ${decided.status}: ${decided.vendor} (${formatMoney(decided.amountCents, decided.currency)}) for ${decided.projectName}\n`
+            `${decided.refCode} ${decided.status}: ${decided.vendor} (${formatMoney(decided.amountCents, decided.currency)}) for ${decided.projectName}\n`,
           );
         }
         break;
@@ -397,25 +451,42 @@ export async function runCli(argv: string[]): Promise<void> {
         if (jsonMode) {
           outputJson(summary);
         } else {
+          process.stdout.write(formatMonthLabel(summary.month) + '\n');
+          for (const total of summary.byCurrency) {
+            process.stdout.write(
+              total.currency +
+                ' paid: ' +
+                formatMoney(total.totalSpentCents, total.currency) +
+                ' (' +
+                formatMonthDelta(total.totalSpentCents, total.previousMonthTotalSpentCents) +
+                '), pending: ' +
+                formatMoney(total.pendingAmountCents, total.currency) +
+                '\n',
+            );
+          }
           process.stdout.write(
-            `${formatMonthLabel(summary.month)}  Total: ${formatMoney(summary.totalSpentCents, summary.currency)} (${formatMonthDelta(summary.totalSpentCents, summary.previousMonthTotalSpentCents)})\n`
-          );
-          process.stdout.write(
-            `Receipts: ${summary.receiptCount}  Pending approvals: ${summary.pendingCount} (${formatMoney(summary.pendingAmountCents, summary.currency)})\n\n`
+            'Receipts: ' +
+              summary.receiptCount +
+              '  Pending approvals: ' +
+              summary.pendingCount +
+              '\n\n',
           );
           if (summary.byProject.length === 0) {
             process.stdout.write('No project activity recorded\n');
           } else {
             printTable(
-              ['Project', 'Spent', 'Monthly cap', 'Utilization', 'Receipts', 'Pending'],
+              ['Project', 'Paid', 'Monthly cap', 'Reserved', 'Available', 'Receipts', 'Pending'],
               summary.byProject.map((p) => [
                 p.projectName,
                 formatMoney(p.spentCents, p.currency),
                 p.monthlyCapCents !== null ? formatMoney(p.monthlyCapCents, p.currency) : 'None',
-                p.utilizationPercent !== null ? `${p.utilizationPercent.toFixed(1)}%` : '—',
+                formatMoney(p.reservedCents, p.currency),
+                p.remainingCapCents !== null
+                  ? formatMoney(p.remainingCapCents, p.currency)
+                  : 'No cap',
                 String(p.receiptCount),
                 String(p.pendingCount),
-              ])
+              ]),
             );
           }
         }
@@ -440,7 +511,7 @@ export async function runCli(argv: string[]): Promise<void> {
               r.vendor,
               formatMoney(r.amountCents, r.currency),
               r.cancelUrl ?? '—',
-            ])
+            ]),
           );
         }
         break;
@@ -452,10 +523,7 @@ export async function runCli(argv: string[]): Promise<void> {
           throw new Error('Usage: aliasledger ingest <file.eml|payload.json> [--project <name>]');
         }
         const resolved = path.resolve(filePath);
-        if (!fs.existsSync(resolved)) {
-          throw new Error(`File not found: ${resolved}`);
-        }
-        const raw = fs.readFileSync(resolved, 'utf8');
+        const raw = readEmailFile(resolved);
         const project = getStringFlag(flags, 'project');
         const result = resolved.toLowerCase().endsWith('.json')
           ? ingestEmail(repo, JSON.parse(raw) as Record<string, string>, {
@@ -474,14 +542,12 @@ export async function runCli(argv: string[]): Promise<void> {
           if (result.receipt) {
             const dup = result.receiptDeduplicated ? ' (duplicate skipped)' : '';
             process.stdout.write(
-              `Receipt${dup}: ${result.receipt.vendor} ${formatMoney(result.receipt.amountCents, result.receipt.currency)} [${result.receipt.projectName}]\n`
+              `Receipt${dup}: ${result.receipt.vendor} ${formatMoney(result.receipt.amountCents, result.receipt.currency)} [${result.receipt.projectName}]\n`,
             );
           }
           if (result.otp) {
             const dup = result.otpDeduplicated ? ' (duplicate skipped)' : '';
-            process.stdout.write(
-              `OTP${dup}: ${result.otp.code} from ${result.otp.vendor}\n`
-            );
+            process.stdout.write(`OTP${dup}: ${result.otp.code} from ${result.otp.vendor}\n`);
           }
           if (!result.receipt && !result.otp) {
             process.stdout.write('No receipt amount, renewal date, or OTP code detected\n');
@@ -494,7 +560,9 @@ export async function runCli(argv: string[]): Promise<void> {
         const month = getStringFlag(flags, 'month') ?? currentMonthKey();
         const outDir = getStringFlag(flags, 'out');
         if (!outDir) {
-          throw new Error('Usage: aliasledger export --month YYYY-MM --out <dir> [--project <name>] [--bom]');
+          throw new Error(
+            'Usage: aliasledger export --month YYYY-MM --out <dir> [--project <name>] [--bom]',
+          );
         }
         const project = getStringFlag(flags, 'project');
         const includeBom = getBooleanFlag(flags, 'bom') ?? false;
@@ -507,7 +575,7 @@ export async function runCli(argv: string[]): Promise<void> {
           process.stdout.write(`JSON: ${result.jsonPath}\n`);
           process.stdout.write(`Summary: ${result.markdownPath}\n`);
           process.stdout.write(
-            `Receipts: ${result.receiptCount}  Attachments copied: ${result.attachmentsCopied}\n`
+            `Receipts: ${result.receiptCount}  Attachments copied: ${result.attachmentsCopied}\n`,
           );
         }
         break;
@@ -522,8 +590,7 @@ export async function runCli(argv: string[]): Promise<void> {
 }
 
 const isDirectExecution =
-  process.argv[1] &&
-  path.resolve(process.argv[1]).toLowerCase().endsWith(path.join('cli', 'index.js').toLowerCase());
+  process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectExecution) {
   runCli(process.argv.slice(2)).catch((error: unknown) => {

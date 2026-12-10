@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import type { LedgerRepository } from '../db/repository.js';
 import type { BillingCycle, OtpRecord, ReceiptRecord, ReceiptSource } from '../db/types.js';
-import { parseAliasHintFromAddress } from './alias.js';
+import { z } from 'zod';
+import { InputError, MAX_EMAIL_BYTES, validDate, validMoney } from './validation.js';
 
 export interface StructuredEmailInput {
   from?: string;
@@ -69,87 +70,101 @@ const MONTH_MAP: Record<string, number> = {
   december: 11,
 };
 
-export function parseRawEml(raw: string): StructuredEmailInput {
-  const normalized = raw.replace(/\r\n/g, '\n');
-  const splitIdx = normalized.indexOf('\n\n');
-  const rawHeaders = splitIdx >= 0 ? normalized.slice(0, splitIdx) : normalized;
-  const rawBody = splitIdx >= 0 ? normalized.slice(splitIdx + 2) : '';
-
-  const headers = parseHeaders(rawHeaders);
-  const contentType = headers.get('content-type') ?? 'text/plain';
-  const transferEncoding = (headers.get('content-transfer-encoding') ?? '').toLowerCase();
-
-  let textBody = '';
-  let htmlBody = '';
-
-  const boundaryMatch = /boundary="?([^";\s]+)"?/i.exec(contentType);
-  if (boundaryMatch && boundaryMatch[1]) {
-    const boundary = boundaryMatch[1];
-    const parts = rawBody.split(`--${boundary}`);
-    for (const part of parts) {
-      if (!part.trim() || part.trim() === '--') continue;
-      const partSplit = part.indexOf('\n\n');
-      if (partSplit < 0) continue;
-      const partHeaders = parseHeaders(part.slice(0, partSplit));
-      const partContent = part.slice(partSplit + 2).replace(/\n--$/, '');
-      const partType = (partHeaders.get('content-type') ?? 'text/plain').toLowerCase();
-      const partEncoding = (partHeaders.get('content-transfer-encoding') ?? '').toLowerCase();
-      const decoded = decodeTransferEncoding(partContent, partEncoding);
-      if (partType.includes('text/plain') && !textBody) {
-        textBody = decoded;
-      } else if (partType.includes('text/html') && !htmlBody) {
-        htmlBody = decoded;
-      }
-    }
-  } else {
-    const decoded = decodeTransferEncoding(rawBody, transferEncoding);
-    if (contentType.toLowerCase().includes('text/html')) {
-      htmlBody = decoded;
-    } else {
-      textBody = decoded;
-    }
-  }
-
-  return {
-    from: headers.get('from') ?? '',
-    to: headers.get('delivered-to') ?? headers.get('to') ?? '',
-    subject: headers.get('subject') ?? '',
-    date: headers.get('date') ?? '',
-    messageId: headers.get('message-id') ?? undefined,
-    text: textBody,
-    html: htmlBody,
-  };
-}
-
-function parseHeaders(rawHeaders: string): Map<string, string> {
-  const unfolded = rawHeaders.replace(/\n[ \t]+/g, ' ');
-  const map = new Map<string, string>();
-  for (const line of unfolded.split('\n')) {
+function parseHeaders(raw: string): Map<string, string> {
+  const headers = new Map<string, string>();
+  for (const line of raw.replace(/\n[ \t]+/g, ' ').split('\n')) {
     const colon = line.indexOf(':');
-    if (colon <= 0) continue;
-    const key = line.slice(0, colon).trim().toLowerCase();
-    const value = line.slice(colon + 1).trim();
-    if (!map.has(key)) {
-      map.set(key, value);
-    }
+    if (colon > 0 && !headers.has(line.slice(0, colon).toLowerCase()))
+      headers.set(line.slice(0, colon).toLowerCase(), line.slice(colon + 1).trim());
   }
-  return map;
+  return headers;
 }
 
-function decodeTransferEncoding(content: string, encoding: string): string {
-  if (encoding.includes('quoted-printable')) {
-    return content
-      .replace(/=\n/g, '')
-      .replace(/=([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
-  }
-  if (encoding.includes('base64')) {
-    try {
-      return Buffer.from(content.replace(/\s+/g, ''), 'base64').toString('utf8');
-    } catch {
-      return content;
+function decodeTransfer(content: string, encoding: string, charset = 'utf-8'): string {
+  let bytes: Buffer;
+  if (encoding.toLowerCase() === 'base64')
+    bytes = Buffer.from(content.replace(/\s/g, ''), 'base64');
+  else if (encoding.toLowerCase() === 'quoted-printable') {
+    const unfolded = content.replace(/=\r?\n/g, '');
+    const values: number[] = [];
+    for (let i = 0; i < unfolded.length; i++) {
+      if (unfolded[i] === '=' && /^[\da-f]{2}$/i.test(unfolded.slice(i + 1, i + 3))) {
+        values.push(parseInt(unfolded.slice(i + 1, i + 3), 16));
+        i += 2;
+      } else values.push(...Buffer.from(unfolded[i]!, 'utf8'));
     }
+    bytes = Buffer.from(values);
+  } else return content;
+  try {
+    return new TextDecoder(charset).decode(bytes);
+  } catch {
+    throw new InputError('Unsupported email character set');
   }
-  return content;
+}
+
+function decodeHeader(value: string): string {
+  return value
+    .replace(/(=\?[^?]+\?[bq]\?[^?]*\?=)\s+(?==\?)/gi, '$1')
+    .replace(
+      /=\?([^?]+)\?([bq])\?([^?]*)\?=/gi,
+      (_, charset: string, type: string, encoded: string) =>
+        decodeTransfer(
+          type.toLowerCase() === 'q' ? encoded.replace(/_/g, ' ') : encoded,
+          type.toLowerCase() === 'q' ? 'quoted-printable' : 'base64',
+          charset,
+        ),
+    );
+}
+
+export function parseRawEml(raw: string): StructuredEmailInput {
+  if (Buffer.byteLength(raw) > MAX_EMAIL_BYTES) throw new InputError('Email exceeds 1 MiB');
+  const normalized = raw.replace(/\r\n/g, '\n');
+  const split = normalized.indexOf('\n\n');
+  const root = parseHeaders(split < 0 ? normalized : normalized.slice(0, split));
+  const text: string[] = [],
+    html: string[] = [];
+  let partCount = 0;
+  const visit = (headers: Map<string, string>, body: string, depth: number): void => {
+    if (++partCount > 200 || depth > 20)
+      throw new InputError('Email MIME structure is too complex');
+    if (/^attachment\b/i.test(headers.get('content-disposition') ?? '')) return;
+    const type = headers.get('content-type') ?? 'text/plain';
+    const boundary = /boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(type);
+    if (/^multipart\//i.test(type) && boundary) {
+      const marker = '--' + (boundary[1] ?? boundary[2]);
+      let part: string[] | null = null;
+      const flush = () => {
+        if (!part) return;
+        const source = part.join('\n');
+        const at = source.indexOf('\n\n');
+        if (at >= 0) visit(parseHeaders(source.slice(0, at)), source.slice(at + 2), depth + 1);
+      };
+      for (const line of body.split('\n')) {
+        if (line.trimEnd() === marker || line.trimEnd() === marker + '--') {
+          flush();
+          part = null;
+          if (line.trimEnd() === marker + '--') break;
+          part = [];
+        } else part?.push(line);
+      }
+      flush();
+      return;
+    }
+    if (!/^text\/(plain|html)\b/i.test(type)) return;
+    const charset = /charset\s*=\s*"?([^";\s]+)/i.exec(type)?.[1] ?? 'utf-8';
+    const decoded = decodeTransfer(body, headers.get('content-transfer-encoding') ?? '', charset);
+    (/^text\/html/i.test(type) ? html : text).push(decoded);
+  };
+  visit(root, split < 0 ? '' : normalized.slice(split + 2), 0);
+  return {
+    from: decodeHeader(root.get('from') ?? ''),
+    to: root.get('delivered-to') ?? root.get('to') ?? '',
+    subject: decodeHeader(root.get('subject') ?? ''),
+    date: root.get('date'),
+    messageId: root.get('message-id'),
+    text: text.join('\n'),
+    html: html.join('\n'),
+  };
 }
 
 function stripHtml(html: string): string {
@@ -160,6 +175,17 @@ function stripHtml(html: string): string {
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|tr|li|h[1-6])>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
+    .replace(/&#(x[0-9a-f]+|[0-9]+);/gi, (_, code: string) => {
+      const n = code[0]?.toLowerCase() === 'x' ? parseInt(code.slice(1), 16) : Number(code);
+      return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : ' ';
+    })
+    .replace(
+      /&(pound|euro|yen|dollar|quot|apos);/gi,
+      (_, name: string) =>
+        ({ pound: '£', euro: '€', yen: '¥', dollar: '$', quot: '"', apos: "'" })[
+          name.toLowerCase()
+        ] ?? ' ',
+    )
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
@@ -200,121 +226,119 @@ function inferVendor(fromHeader: string, subject: string): string {
 }
 
 function extractOtpCode(subject: string, body: string): string | null {
-  const combined = `${subject}\n${body}`;
-  const contextualPatterns: RegExp[] = [
-    /(?:verification|verify|one-time|otp|passcode|login|sign[- ]?in|security|confirmation)\s*(?:code|pin)?\s*(?:is|:|#|-)?\s*([0-9]{4,8})\b/i,
-    /\bcode\s*(?:is|:)\s*([0-9]{4,8})\b/i,
-    /(?:enter|use)\s+(?:this\s+)?(?:code\s+)?([0-9]{6})\b/i,
-    /\b([0-9]{3}-[0-9]{3})\b(?=[\s\S]{0,60}(?:code|verify|login|sign|otp))/i,
+  const combined = subject + '\n' + body;
+  const context =
+    /\b(verification|one[- ]time|otp|passcode|sign[- ]?in|login|security code|verify your)\b/i.test(
+      combined,
+    );
+  if (!context) return null;
+  const patterns = [
+    /\b(?:verification|one[- ]time|security|login|sign[- ]?in|confirmation)\s+(?:code|passcode|password|pin)\s*(?:is\s*|[:#-]\s*)?([0-9]{4,8}|[0-9]{3}-[0-9]{3})(?![0-9.,])/i,
+    /\b(?:otp|passcode)\s*(?:is\s*|[:#-]\s*)?([0-9]{4,8})(?![0-9.,])/i,
+    /^\s*(?:your\s+)?code\s*(?:is\s*|:\s*)([0-9]{4,8})(?![0-9.,])/im,
+    /(?:verification code|one[- ]time (?:code|password)|security code|passcode|otp)\s*[:\n]\s*([0-9]{4,8}|[0-9]{3}-[0-9]{3})\s*$/im,
   ];
-  for (const pattern of contextualPatterns) {
+  for (const pattern of patterns) {
     const match = pattern.exec(combined);
-    if (match && match[1]) {
-      const code = match[1].replace(/-/g, '');
-      if (!/^20[2-3]\d$/.test(code)) {
-        return code;
-      }
-    }
+    if (match?.[1]) return match[1].replace('-', '');
   }
-
-  // Standalone 6-digit code on its own line when email mentions verification/OTP
-  if (/\b(verification|one-time|otp|passcode|sign[- ]?in|login code|verify your)\b/i.test(combined)) {
-    const lineMatch = /^\s*([0-9]{6})\s*$/m.exec(body);
-    if (lineMatch && lineMatch[1]) {
-      return lineMatch[1];
-    }
-  }
-
   return null;
 }
 
-function extractMoney(subject: string, body: string): { amountCents: number | null; currency: string } {
-  const text = `${subject}\n${body}`;
-  const lines = text.split('\n');
-
-  const priorityRegex =
-    /\b(total|amount paid|amount due|charged|payment received|invoice total|grand total|paid)\b/i;
-
-  const parseLine = (line: string): { amountCents: number; currency: string } | null => {
-    const symbolMatch = /([$€£¥₩])\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/.exec(
-      line
-    );
-    if (symbolMatch && symbolMatch[1] && symbolMatch[2]) {
-      const sym = symbolMatch[1];
-      const num = Number(symbolMatch[2].replace(/,/g, ''));
-      if (Number.isFinite(num)) {
-        const currency =
-          sym === '$' ? 'USD' : sym === '€' ? 'EUR' : sym === '£' ? 'GBP' : sym === '¥' ? 'JPY' : 'KRW';
-        return { amountCents: Math.round(num * 100), currency };
-      }
-    }
-
-    const codeFirst = /\b(USD|EUR|GBP|JPY|KRW|CAD|AUD)\s*([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\b/i.exec(
-      line
-    );
-    if (codeFirst && codeFirst[1] && codeFirst[2]) {
-      const num = Number(codeFirst[2].replace(/,/g, ''));
-      if (Number.isFinite(num)) {
-        return { amountCents: Math.round(num * 100), currency: codeFirst[1].toUpperCase() };
-      }
-    }
-
-    const codeAfter = /\b([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)\s*(USD|EUR|GBP|JPY|KRW|CAD|AUD)\b/i.exec(
-      line
-    );
-    if (codeAfter && codeAfter[1] && codeAfter[2]) {
-      const num = Number(codeAfter[1].replace(/,/g, ''));
-      if (Number.isFinite(num)) {
-        return { amountCents: Math.round(num * 100), currency: codeAfter[2].toUpperCase() };
-      }
-    }
-
-    return null;
-  };
-
-  for (const line of lines) {
-    if (priorityRegex.test(line)) {
-      const found = parseLine(line);
-      if (found) return found;
+function extractMoney(
+  subject: string,
+  body: string,
+): { amountCents: number | null; currency: string } {
+  const text = subject + '\n' + body;
+  const empty = { amountCents: null, currency: 'USD' };
+  if (!/\b(receipt|invoice|paid|payment|charged|total|trial|subscription)\b/i.test(text))
+    return empty;
+  const lines = text
+    .split('\n')
+    .map((line, i) => ({
+      line,
+      i,
+      score: /\b(grand total|total paid|amount paid|amount charged|payment received)\b/i.test(line)
+        ? 3
+        : /\b(total|charged|paid|amount due)\b/i.test(line)
+          ? 2
+          : /\b(subtotal|tax)\b/i.test(line)
+            ? -1
+            : 0,
+    }))
+    .sort((a, b) => b.score - a.score || a.i - b.i);
+  const codes = 'USD|EUR|GBP|JPY|KRW|CAD|AUD|CHF|CNY|SGD|HKD|VND';
+  const number = '[0-9]+(?:[.,][0-9]+)*';
+  const before = new RegExp(
+    '(?:(' + codes + ')\\s*([$€£¥₩])?|([$€£¥₩]))\\s*(' + number + ')(?:\\s*(' + codes + ')\\b)?',
+    'i',
+  );
+  const after = new RegExp('(' + number + ')\\s*(' + codes + ')\\b', 'i');
+  for (const { line, score } of lines) {
+    if (score < 0) continue;
+    const a = before.exec(line),
+      b = a ? null : after.exec(line);
+    const raw = a?.[4] ?? b?.[1];
+    if (!raw) continue;
+    const sym = a?.[2] ?? a?.[3];
+    const currency = (
+      a?.[1] ??
+      a?.[5] ??
+      b?.[2] ??
+      { $: 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY', '₩': 'KRW' }[sym ?? ''] ??
+      'USD'
+    ).toUpperCase();
+    let normalized = raw;
+    if (raw.includes(',') && raw.includes('.')) {
+      const decimal = raw.lastIndexOf(',') > raw.lastIndexOf('.') ? ',' : '.';
+      normalized = raw.replaceAll(decimal === ',' ? '.' : ',', '').replace(decimal, '.');
+    } else if (raw.includes(',')) {
+      normalized = /^[0-9]{1,3}(,[0-9]{3})+$/.test(raw)
+        ? raw.replaceAll(',', '')
+        : raw.replace(',', '.');
+    } else if (/^[0-9]{1,3}(\.[0-9]{3})+$/.test(raw)) normalized = raw.replaceAll('.', '');
+    if (!/^\d+(?:\.\d{1,2})?$/.test(normalized)) continue;
+    const cents = Math.round(Number(normalized) * 100);
+    try {
+      return { amountCents: validMoney(cents), currency };
+    } catch {
+      continue;
     }
   }
-
-  for (const line of lines) {
-    const found = parseLine(line);
-    if (found) return found;
-  }
-
-  return { amountCents: null, currency: 'USD' };
+  return empty;
 }
 
 function parseDateFromText(fragment: string): string | null {
   const iso = /\b(20\d{2}-\d{2}-\d{2})\b/.exec(fragment);
   if (iso && iso[1]) {
-    const d = new Date(`${iso[1]}T00:00:00.000Z`);
-    if (!Number.isNaN(d.getTime())) return d.toISOString();
+    try {
+      return validDate(iso[1]);
+    } catch {
+      return null;
+    }
   }
 
   const mdy =
     /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b/i.exec(
-      fragment
+      fragment,
     );
   if (mdy && mdy[1] && mdy[2] && mdy[3]) {
     const month = MONTH_MAP[mdy[1].toLowerCase()];
     if (month !== undefined) {
       const d = new Date(Date.UTC(Number(mdy[3]), month, Number(mdy[2])));
-      if (!Number.isNaN(d.getTime())) return d.toISOString();
+      if (d.getUTCMonth() === month && d.getUTCDate() === Number(mdy[2])) return d.toISOString();
     }
   }
 
   const dmy =
     /\b(\d{1,2})\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?),?\s+(20\d{2})\b/i.exec(
-      fragment
+      fragment,
     );
   if (dmy && dmy[1] && dmy[2] && dmy[3]) {
     const month = MONTH_MAP[dmy[2].toLowerCase()];
     if (month !== undefined) {
       const d = new Date(Date.UTC(Number(dmy[3]), month, Number(dmy[1])));
-      if (!Number.isNaN(d.getTime())) return d.toISOString();
+      if (d.getUTCMonth() === month && d.getUTCDate() === Number(dmy[1])) return d.toISOString();
     }
   }
 
@@ -324,7 +348,7 @@ function parseDateFromText(fragment: string): string | null {
 function extractDatesAndCycle(
   subject: string,
   body: string,
-  referenceDate: Date
+  referenceDate: Date,
 ): { billingCycle: BillingCycle; renewalAt: string | null; trialEndsAt: string | null } {
   const combined = `${subject}\n${body}`;
   let trialEndsAt: string | null = null;
@@ -346,7 +370,7 @@ function extractDatesAndCycle(
 
   const renewalLine =
     /(?:renews?(?:\s+automatically)?|next\s+billing\s+date|next\s+charge|renewal\s+date|auto-renews?)[^\n]{0,80}/i.exec(
-      combined
+      combined,
     );
   if (renewalLine) {
     renewalAt = parseDateFromText(renewalLine[0]);
@@ -380,23 +404,42 @@ function extractInvoiceNumber(subject: string, body: string): string | null {
 function extractCancelUrl(body: string): string | null {
   const lines = body.split('\n');
   for (const line of lines) {
-    if (/\b(cancel|manage\s+(?:your\s+)?(?:subscription|billing|plan)|billing\s+portal)\b/i.test(line)) {
+    if (
+      /\b(cancel|manage\s+(?:your\s+)?(?:subscription|billing|plan)|billing\s+portal)\b/i.test(line)
+    ) {
       const urlMatch = /(https?:\/\/[^\s)>"']+)/i.exec(line);
       if (urlMatch && urlMatch[1]) {
         return urlMatch[1].replace(/[.,;]+$/, '');
       }
     }
   }
-  const directCancel = /(https?:\/\/[^\s)>"']*(?:cancel|billing|subscription)[^\s)>"']*)/i.exec(body);
+  const directCancel = /(https?:\/\/[^\s)>"']*(?:cancel|billing|subscription)[^\s)>"']*)/i.exec(
+    body,
+  );
   if (directCancel && directCancel[1]) {
     return directCancel[1].replace(/[.,;]+$/, '');
   }
   return null;
 }
 
+const emailSchema = z.object({
+  from: z.string().max(2000).optional(),
+  to: z.string().max(2000).optional(),
+  subject: z.string().max(10000).optional(),
+  date: z.string().max(200).optional(),
+  messageId: z.string().max(2000).optional(),
+  text: z.string().max(MAX_EMAIL_BYTES).optional(),
+  html: z.string().max(MAX_EMAIL_BYTES).optional(),
+});
+
 export function parseEmail(input: string | StructuredEmailInput): ParsedEmailResult {
-  const structured: StructuredEmailInput =
-    typeof input === 'string' ? parseRawEml(input) : input;
+  const structured: StructuredEmailInput = emailSchema.parse(
+    typeof input === 'string' ? parseRawEml(input) : input,
+  );
+  if (Buffer.byteLength(JSON.stringify(structured)) > MAX_EMAIL_BYTES)
+    throw new InputError('Email exceeds 1 MiB');
+  if (!structured.text?.trim() && !structured.html?.trim() && !structured.subject?.trim())
+    throw new InputError('Email content is required');
 
   const from = structured.from?.trim() ?? '';
   const to = extractEmailAddress(structured.to ?? '');
@@ -419,17 +462,14 @@ export function parseEmail(input: string | StructuredEmailInput): ParsedEmailRes
   const invoiceNumber = extractInvoiceNumber(subject, body);
   const cancelUrl = extractCancelUrl(body);
 
-  const hashBasis = structured.messageId?.trim()
-    ? `msgid:${structured.messageId.trim()}`
-    : JSON.stringify([
-        extractEmailAddress(from),
-        to,
-        subject.toLowerCase(),
-        dateIso.slice(0, 16),
-        amountCents ?? '',
-        otpCode ?? '',
-        invoiceNumber ?? '',
-      ]);
+  const hashBasis = JSON.stringify([
+    extractEmailAddress(from),
+    to,
+    structured.messageId?.trim() ?? '',
+    subject,
+    structured.date?.trim() ?? '',
+    body,
+  ]);
   const dedupeHash = crypto.createHash('sha256').update(hashBasis).digest('hex');
 
   const excerpt = body.replace(/\s+/g, ' ').trim().slice(0, 280);
@@ -457,96 +497,85 @@ export function parseEmail(input: string | StructuredEmailInput): ParsedEmailRes
 export function ingestEmail(
   repo: LedgerRepository,
   input: string | StructuredEmailInput,
-  options?: { project?: string; source?: ReceiptSource; attachmentPath?: string | null }
+  options?: { project?: string; source?: ReceiptSource; attachmentPath?: string | null },
 ): IngestEmailResult {
-  const parsed = parseEmail(input);
-  const config = repo.getConfig();
-  const matchedAlias = parsed.to ? repo.findAliasByAddress(parsed.to) : null;
+  return repo.transaction(() => {
+    const parsed = parseEmail(input);
+    const matchedAlias = parsed.to ? repo.findAliasByAddress(parsed.to) : null;
 
-  let projectId: number | null = matchedAlias?.projectId ?? null;
-  let resolvedProjectName: string | null = matchedAlias?.projectName ?? null;
-  let vendor = matchedAlias?.vendor ?? parsed.vendor;
+    let projectId: number | null = matchedAlias?.projectId ?? null;
+    let resolvedProjectName: string | null = matchedAlias?.projectName ?? null;
+    const vendor = matchedAlias?.vendor ?? parsed.vendor;
 
-  if (!projectId && options?.project) {
-    const project = repo.ensureProject(options.project);
-    projectId = project.id;
-    resolvedProjectName = project.name;
-  }
-
-  if (!projectId && parsed.to) {
-    const hint = parseAliasHintFromAddress(parsed.to, config);
-    if (hint) {
-      const project = repo.ensureProject(hint.projectSlug);
+    if (!projectId && options?.project) {
+      const project = repo.ensureProject(options.project);
       projectId = project.id;
       resolvedProjectName = project.name;
-      if (vendor === 'Unknown Vendor') {
-        vendor = hint.vendorSlug.charAt(0).toUpperCase() + hint.vendorSlug.slice(1);
+    }
+
+    let otp: OtpRecord | null = null;
+    let otpDeduplicated = false;
+    if (parsed.otpCode) {
+      const otpRes = repo.createOtp({
+        projectId,
+        aliasId: matchedAlias?.id ?? null,
+        vendor,
+        code: parsed.otpCode,
+        subject: parsed.subject || null,
+        sender: extractEmailAddress(parsed.from) || null,
+        receivedAt: parsed.dateIso,
+        expiresAt: new Date(new Date(parsed.dateIso).getTime() + 15 * 60 * 1000).toISOString(),
+        dedupeHash: `otp:${parsed.dedupeHash}`,
+      });
+      otp = otpRes.otp;
+      otpDeduplicated = otpRes.deduplicated;
+    }
+
+    let receipt: ReceiptRecord | null = null;
+    let receiptDeduplicated = false;
+    const looksLikeFinancialOrTrial =
+      parsed.amountCents !== null ||
+      parsed.trialEndsAt !== null ||
+      parsed.renewalAt !== null ||
+      parsed.invoiceNumber !== null;
+
+    if (looksLikeFinancialOrTrial) {
+      if (!projectId) {
+        const fallback = repo.ensureProject(options?.project ?? 'unassigned');
+        projectId = fallback.id;
+        resolvedProjectName = fallback.name;
       }
-    }
-  }
 
-  let otp: OtpRecord | null = null;
-  let otpDeduplicated = false;
-  if (parsed.otpCode) {
-    const otpRes = repo.createOtp({
-      projectId,
-      aliasId: matchedAlias?.id ?? null,
-      vendor,
-      code: parsed.otpCode,
-      subject: parsed.subject || null,
-      sender: extractEmailAddress(parsed.from) || null,
-      receivedAt: parsed.dateIso,
-      expiresAt: new Date(new Date(parsed.dateIso).getTime() + 15 * 60 * 1000).toISOString(),
-      dedupeHash: `otp:${parsed.dedupeHash}`,
-    });
-    otp = otpRes.otp;
-    otpDeduplicated = otpRes.deduplicated;
-  }
-
-  let receipt: ReceiptRecord | null = null;
-  let receiptDeduplicated = false;
-  const looksLikeFinancialOrTrial =
-    parsed.amountCents !== null ||
-    parsed.trialEndsAt !== null ||
-    parsed.renewalAt !== null ||
-    parsed.invoiceNumber !== null;
-
-  if (looksLikeFinancialOrTrial) {
-    if (!projectId) {
-      const fallback = repo.ensureProject(options?.project ?? 'unassigned');
-      projectId = fallback.id;
-      resolvedProjectName = fallback.name;
+      const receiptRes = repo.createReceipt({
+        projectId,
+        aliasId: matchedAlias?.id ?? null,
+        vendor,
+        description: parsed.subject || `${vendor} charge`,
+        amountCents: parsed.amountCents ?? 0,
+        currency: parsed.currency,
+        billingCycle: parsed.billingCycle,
+        chargedAt: parsed.dateIso,
+        renewalAt: parsed.renewalAt,
+        trialEndsAt: parsed.trialEndsAt,
+        cancelUrl: parsed.cancelUrl,
+        invoiceNumber: parsed.invoiceNumber,
+        source: options?.source ?? 'email',
+        dedupeHash: `rcpt:${parsed.dedupeHash}`,
+        attachmentPath: options?.attachmentPath ?? null,
+        rawExcerpt: parsed.excerpt || null,
+      });
+      receipt = receiptRes.receipt;
+      receiptDeduplicated = receiptRes.deduplicated;
     }
 
-    const receiptRes = repo.createReceipt({
-      projectId,
-      aliasId: matchedAlias?.id ?? null,
-      vendor,
-      description: parsed.subject || `${vendor} charge`,
-      amountCents: parsed.amountCents ?? 0,
-      currency: parsed.currency,
-      billingCycle: parsed.billingCycle,
-      chargedAt: parsed.dateIso,
-      renewalAt: parsed.renewalAt,
-      trialEndsAt: parsed.trialEndsAt,
-      cancelUrl: parsed.cancelUrl,
-      invoiceNumber: parsed.invoiceNumber,
-      source: options?.source ?? 'email',
-      dedupeHash: `rcpt:${parsed.dedupeHash}`,
-      attachmentPath: options?.attachmentPath ?? null,
-      rawExcerpt: parsed.excerpt || null,
-    });
-    receipt = receiptRes.receipt;
-    receiptDeduplicated = receiptRes.deduplicated;
-  }
-
-  return {
-    parsed,
-    receipt,
-    receiptDeduplicated,
-    otp,
-    otpDeduplicated,
-    resolvedProject: resolvedProjectName,
-    resolvedAlias: matchedAlias?.address ?? null,
-  };
+    return {
+      parsed,
+      receipt,
+      receiptDeduplicated,
+      otp,
+      otpDeduplicated,
+      resolvedProject: resolvedProjectName,
+      resolvedAlias: matchedAlias?.address ?? null,
+    };
+  });
 }

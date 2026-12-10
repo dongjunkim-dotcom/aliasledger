@@ -1,53 +1,43 @@
-# Cloudflare Email Routing Worker Template
+# Cloudflare email forwarding template
 
-This optional template routes catch-all project aliases on your own domain (`<project>.<vendor>@yourdomain.com`) to your inbox while optionally forwarding receipt and verification-code payloads to AliasLedger.
+This optional Worker forwards original email to a verified inbox and can post bounded raw MIME to AliasLedger. Forwarding is attempted before ingestion. A webhook failure does not undo a completed forward; a forwarding failure is surfaced to Cloudflare rather than swallowed. Actual delivery still depends on Cloudflare and the destination provider.
 
-## Prerequisites
+## Setup
 
-- A domain managed on Cloudflare DNS
-- Cloudflare Email Routing enabled for the domain
-- A verified destination address in Cloudflare Email Routing
-- Wrangler CLI (`npm install` inside this directory)
+1. Enable Email Routing for your Cloudflare-managed domain and verify the destination address.
+2. Copy `wrangler.toml.example` to `wrangler.toml` in this directory. Set `FORWARD_TO`; it is required. The local configuration file is gitignored.
+3. Install the template's tooling with `npm install` (PowerShell: `npm.cmd install`).
+4. If ingestion is wanted, configure the secured endpoint described below and set `ALIASLEDGER_INGEST_URL` to its HTTPS URL.
+5. Store the shared secret using `npx wrangler secret put ALIASLEDGER_INGEST_TOKEN` (PowerShell: `npx.cmd`).
+6. Deploy with `npm run deploy`, then select the Worker in the domain's catch-all routing rule.
+7. Configure local aliases with `aliasledger init --domain aliases.example.com --mode domain`, using your actual routed domain.
 
-## Setup steps
+See the [Cloudflare email handler API](https://developers.cloudflare.com/email-routing/email-workers/runtime-api/) for current provider requirements. Deployment, DNS and real inbox delivery have not been tested by the local repository tests.
 
-1. Copy the example configuration file:
+## Securing ingestion
 
-```bash
-cp wrangler.toml.example wrangler.toml
+The Worker cannot call `127.0.0.1` on your computer. A separately configured tunnel/reverse proxy must expose **only** `POST /api/ingest`, reject every other route, and rewrite the upstream Host to `127.0.0.1:4310` (or your selected local port). Keep the full dashboard private. Use a dedicated, unpredictable secret and configure the same value on both ends. No tunnel is provisioned by this template.
+
+On POSIX:
+
+```sh
+export ALIASLEDGER_INGEST_TOKEN="replace-with-your-private-secret"
+aliasledger ui
 ```
 
-2. Edit `wrangler.toml`:
-   - Set `FORWARD_TO` to your verified destination email address.
-   - Optionally set `ALIASLEDGER_INGEST_URL` to your private ingest endpoint (for example a Cloudflare Tunnel targeting `http://127.0.0.1:4310/api/ingest`).
+On PowerShell:
 
-3. If you enabled `ALIASLEDGER_INGEST_URL`, configure a shared bearer token:
-
-```bash
-npx wrangler secret put ALIASLEDGER_INGEST_TOKEN
+```powershell
+$env:ALIASLEDGER_INGEST_TOKEN = "replace-with-your-private-secret"
+node dist/cli/index.js ui
 ```
 
-Start the local AliasLedger UI with the same token in your environment:
+Run the PowerShell UI command from the main repository directory. HTTP ingest stays disabled without a local token. The Worker skips ingestion when either endpoint or token is absent. Both sides use the `Authorization: Bearer` header; neither puts the token in the URL. The local server rejects nonlocal browser Origins even with a token.
 
-```bash
-ALIASLEDGER_INGEST_TOKEN="your-secret-token" aliasledger ui
-```
+## Limits and failures
 
-4. Deploy the worker:
+The Worker accepts at most 128 KiB of raw email for ingestion, rejects oversized streams without truncating them into partial receipts, and limits stream reading and fetch to five seconds each. Larger messages are still forwarded to the inbox. Redirects and non-HTTPS ingest URLs are refused. Logs contain a generic failure message, never the token, URL or email contents.
 
-```bash
-npm install
-npm run deploy
-```
+Raw MIME and the envelope recipient are posted so decoding happens in the ledger parser. Attachments are not extracted. If ingestion fails, save the forwarded `.eml` and import it later with `aliasledger ingest ./receipt.eml`. This template has no persistent retry queue.
 
-5. In the Cloudflare dashboard, open **Email Routing -> Routing rules -> Catch-all address**, set the action to **Send to a Worker**, select `aliasledger-email-worker`, and enable the rule.
-
-6. Configure AliasLedger to issue domain-mode aliases:
-
-```bash
-aliasledger init --domain yourdomain.com --mode domain
-```
-
-## Forwarding behavior
-
-The worker forwards the original email to `FORWARD_TO` before posting to `ALIASLEDGER_INGEST_URL`. If your local machine is offline or the webhook returns an error, email delivery to your inbox still succeeds and you can ingest saved `.eml` files later with `aliasledger ingest <file.eml>`.
+The main repository's `npm run typecheck` checks this Worker's TypeScript. Its local tests cover forwarding order, failed webhooks, missing credentials and bounded reads. `npm run deploy` is the only deployment command; deployment is optional.

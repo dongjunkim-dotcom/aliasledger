@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { issueAlias, parseAliasHintFromAddress } from '../src/core/alias.js';
+import { issueAlias, buildAliasAddress } from '../src/core/alias.js';
 import { openLedgerDatabase } from '../src/db/connection.js';
 import { LedgerRepository } from '../src/db/repository.js';
 
@@ -28,7 +28,7 @@ describe('alias issuance and lifecycle', () => {
     try {
       repo.setConfig({
         aliasMode: 'plus',
-        baseEmail: 'builder+oldtag@gmail.com',
+        baseEmail: 'builder+oldtag@example.com',
       });
 
       const first = issueAlias(repo, {
@@ -39,7 +39,7 @@ describe('alias issuance and lifecycle', () => {
 
       expect(first.reused).toBe(false);
       expect(first.alias.mode).toBe('plus');
-      expect(first.alias.address).toBe('builder+tilltest-namecheap@gmail.com');
+      expect(first.alias.address).toBe('builder+tilltest-namecheap@example.com');
       expect(first.alias.status).toBe('active');
 
       // Default reuseExisting returns the same active alias
@@ -57,7 +57,7 @@ describe('alias issuance and lifecycle', () => {
         reuseExisting: false,
       });
       expect(third.reused).toBe(false);
-      expect(third.alias.address).toBe('builder+tilltest-namecheap-2@gmail.com');
+      expect(third.alias.address).toBe('builder+tilltest-namecheap-2@example.com');
     } finally {
       conn.close();
     }
@@ -91,14 +91,16 @@ describe('alias issuance and lifecycle', () => {
     }
   });
 
-  it('parses project and vendor hints from both plus and domain aliases', () => {
-    expect(parseAliasHintFromAddress('you+tilltest-namecheap@gmail.com')).toEqual({
-      projectSlug: 'tilltest',
-      vendorSlug: 'namecheap',
-    });
-    expect(parseAliasHintFromAddress('northstar.resend@alias.example.org')).toEqual({
-      projectSlug: 'northstar',
-      vendorSlug: 'resend',
-    });
+  it('caps long generated local parts without losing uniqueness', () => {
+    const params = {
+      mode: 'plus' as const,
+      baseEmail: 'owner+old@example.com',
+      customDomain: null,
+      projectSlug: 'project'.repeat(12),
+      vendorSlug: 'vendor'.repeat(12),
+    };
+    const address = buildAliasAddress(params);
+    expect(address.split('@')[0]!.length).toBeLessThanOrEqual(64);
+    expect(buildAliasAddress({ ...params, vendorSlug: params.vendorSlug + 'x' })).not.toBe(address);
   });
 });

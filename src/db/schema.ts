@@ -119,4 +119,19 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_otps_received ON otps(received_at);
     `,
   },
+  {
+    version: 2,
+    name: 'accounting_and_lookup_integrity',
+    sql: `
+      DROP INDEX IF EXISTS idx_aliases_address;
+      CREATE UNIQUE INDEX idx_aliases_address_nocase ON aliases(address COLLATE NOCASE);
+      CREATE UNIQUE INDEX idx_policy_global ON policies((1)) WHERE project_id IS NULL;
+      CREATE INDEX idx_projects_name_nocase ON projects(name COLLATE NOCASE);
+      CREATE INDEX idx_receipts_charged ON receipts(charged_at);
+      CREATE INDEX idx_approvals_status_created ON approvals(status, created_at);
+      ALTER TABLE receipts ADD COLUMN approval_id INTEGER REFERENCES approvals(id);
+      ALTER TABLE approvals ADD COLUMN settled_at TEXT;
+      CREATE UNIQUE INDEX idx_receipts_approval ON receipts(approval_id) WHERE approval_id IS NOT NULL;
+    `,
+  },
 ];

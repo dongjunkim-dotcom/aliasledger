@@ -23,12 +23,14 @@ describe('local UI HTTP server', () => {
     seedDemoData(conn);
     conn.close();
 
+    process.env['ALIASLEDGER_INGEST_TOKEN'] = 'test-ingest';
     const ui = await startUiServer({ dataDir: dir, host: '127.0.0.1', port: 0 });
     try {
       // 1. HTML check
       const htmlRes = await fetch(ui.url);
       expect(htmlRes.status).toBe(200);
       const html = await htmlRes.text();
+      const csrf = /nonce="([a-f0-9]+)"/.exec(html)![1]!;
       expect(html).toContain('AliasLedger');
       expect(html).toContain('tabular-nums');
       expect(html).not.toContain('cdn.jsdelivr');
@@ -61,7 +63,11 @@ describe('local UI HTTP server', () => {
       const ref = dash.pendingApprovals[0]!.refCode;
       const approveRes = await fetch(`${ui.url}/api/approvals/${ref}/approve`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          'x-aliasledger-csrf': csrf,
+          authorization: 'Bearer test-ingest',
+        },
         body: JSON.stringify({ reason: 'Verified in test' }),
       });
       expect(approveRes.status).toBe(200);
@@ -71,7 +77,11 @@ describe('local UI HTTP server', () => {
       // 5. Create and revoke alias
       const createRes = await fetch(`${ui.url}/api/aliases`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          'x-aliasledger-csrf': csrf,
+          authorization: 'Bearer test-ingest',
+        },
         body: JSON.stringify({ project: 'tilltest', vendor: 'Stripe', purpose: 'Payouts' }),
       });
       expect(createRes.status).toBe(201);
@@ -80,6 +90,7 @@ describe('local UI HTTP server', () => {
 
       const revokeRes = await fetch(`${ui.url}/api/aliases/${createdBody.alias.id}/revoke`, {
         method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-aliasledger-csrf': csrf },
       });
       expect(revokeRes.status).toBe(200);
       const revokedBody = (await revokeRes.json()) as { alias: { status: string } };
@@ -88,7 +99,11 @@ describe('local UI HTTP server', () => {
       // 6. Export tax bundle
       const exportRes = await fetch(`${ui.url}/api/export`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          'x-aliasledger-csrf': csrf,
+          authorization: 'Bearer test-ingest',
+        },
         body: JSON.stringify({}),
       });
       expect(exportRes.status).toBe(200);
@@ -99,10 +114,14 @@ describe('local UI HTTP server', () => {
       // 7. Webhook ingest endpoint
       const ingestRes = await fetch(`${ui.url}/api/ingest`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          'x-aliasledger-csrf': csrf,
+          authorization: 'Bearer test-ingest',
+        },
         body: JSON.stringify({
           from: 'Postmark <no-reply@postmarkapp.com>',
-          to: 'northstar.postmark@alias.kitewarp.dev',
+          to: 'northstar.postmark@alias.example.com',
           subject: 'Sign in code 314159',
           text: 'Your one-time passcode is 314159.',
         }),
@@ -112,6 +131,7 @@ describe('local UI HTTP server', () => {
       expect(ingestBody.otp.code).toBe('314159');
     } finally {
       await ui.close();
+      delete process.env['ALIASLEDGER_INGEST_TOKEN'];
     }
   });
 });
