@@ -1,0 +1,13 @@
+name = "aliasledger-email-worker"
+main = "worker.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+# Destination address verified in Cloudflare Email Routing
+FORWARD_TO = "you@example.com"
+
+# Optional webhook URL (for example a Cloudflare Tunnel pointing at aliasledger ui /api/ingest)
+# ALIASLEDGER_INGEST_URL = "https://ledger-tunnel.yourdomain.com/api/ingest"
+
+# Set secret token with:
+# wrangler secret put ALIASLEDGER_INGEST_TOKEN

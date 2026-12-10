@@ -1,0 +1,57 @@
+{
+  "name": "aliasledger",
+  "version": "0.1.0",
+  "description": "Local-first MCP spend approval gate, project email aliases, and receipt ledger for AI agents",
+  "type": "module",
+  "author": "Kitewarp",
+  "license": "MIT",
+  "homepage": "https://github.com/dongjunkim-dotcom/aliasledger",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dongjunkim-dotcom/aliasledger.git"
+  },
+  "bugs": {
+    "url": "https://github.com/dongjunkim-dotcom/aliasledger/issues"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "ai-agents",
+    "spend-control",
+    "email-alias",
+    "receipt-ledger",
+    "local-first",
+    "sqlite"
+  ],
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "bin": {
+    "aliasledger": "./dist/cli/index.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "templates",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run clean && tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "start": "node dist/cli/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.4"
+  }
+}
