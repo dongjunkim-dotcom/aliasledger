@@ -92,8 +92,40 @@ describe('CLI commands end-to-end', () => {
     const summaryOut = runCliCmd(['summary', '--data-dir', demoDir]);
     expect(summaryOut).toContain('tilltest');
 
-    const trialsOut = runCliCmd(['trials', '--data-dir', demoDir, '--days', '14']);
+    const trialsOut = runCliCmd(['trials', '--data-dir', demoDir]);
     expect(trialsOut).toContain('Sentry');
+    expect(trialsOut).toContain('Fly.io');
+
+    const uninitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aliasledger-cli-uninit-'));
+    tempDirs.push(uninitDir);
+    expect(() =>
+      runCliCmd([
+        'alias',
+        'create',
+        '--data-dir',
+        uninitDir,
+        '--project',
+        'app',
+        '--vendor',
+        'Stripe',
+      ]),
+    ).toThrow();
+    const explicitAlias = JSON.parse(
+      runCliCmd([
+        'alias',
+        'create',
+        '--data-dir',
+        uninitDir,
+        '--project',
+        'app',
+        '--vendor',
+        'Stripe',
+        '--email',
+        'me@example.com',
+        '--json',
+      ]),
+    ) as { alias: { address: string } };
+    expect(explicitAlias.alias.address).toBe('me+app-stripe@example.com');
 
     const month = new Date().toISOString().slice(0, 7);
     const exportJson = JSON.parse(

@@ -54,11 +54,24 @@ export function parseAmountToCents(input: string | number): number {
   return validMoney(Math.round(Number(cleaned.replace(/,/g, '')) * 100));
 }
 
-export function formatShortDate(iso: string | null | undefined): string {
+export function formatShortDate(
+  iso: string | null | undefined,
+  timeZone: string = 'UTC',
+): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
-  return d.toISOString().slice(0, 10);
+  if (timeZone === 'UTC') return d.toISOString().slice(0, 10);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(d);
+  const y = parts.find((p) => p.type === 'year')?.value;
+  const m = parts.find((p) => p.type === 'month')?.value;
+  const day = parts.find((p) => p.type === 'day')?.value;
+  return y && m && day ? `${y}-${m}-${day}` : d.toISOString().slice(0, 10);
 }
 
 export function formatMonthLabel(monthKey: string): string {

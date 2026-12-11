@@ -3,17 +3,19 @@ import path from 'node:path';
 import { LedgerRepository, slugify } from '../db/repository.js';
 import type { ReceiptRecord } from '../db/types.js';
 import { formatMoney, formatMonthLabel, formatShortDate } from './format.js';
-import { containedFile, containedOutputDir, InputError } from './validation.js';
+import { containedFile, containedOutputDir, InputError, validTimeZone } from './validation.js';
 
 export interface ExportTaxBundleOptions {
   month: string;
   outDir: string;
   project?: string;
   includeBom?: boolean;
+  timezone?: string;
 }
 
 export interface ExportTaxBundleResult {
   month: string;
+  timezone: string;
   outDir: string;
   csvPath: string;
   jsonPath: string;
@@ -34,7 +36,7 @@ function escapeCsvCell(value: string | number | null | undefined): string {
   return str;
 }
 
-function buildCsv(receipts: ReceiptRecord[], includeBom: boolean): string {
+function buildCsv(receipts: ReceiptRecord[], includeBom: boolean, timeZone: string): string {
   const header = [
     'id',
     'charged_date',
@@ -56,7 +58,7 @@ function buildCsv(receipts: ReceiptRecord[], includeBom: boolean): string {
 
   const rows = receipts.map((r) => [
     r.id,
-    formatShortDate(r.chargedAt),
+    formatShortDate(r.chargedAt, timeZone),
     r.projectName,
     r.vendor,
     r.description ?? '',
@@ -66,8 +68,8 @@ function buildCsv(receipts: ReceiptRecord[], includeBom: boolean): string {
     r.billingCycle,
     r.invoiceNumber ?? '',
     r.aliasAddress ?? '',
-    r.renewalAt ? formatShortDate(r.renewalAt) : '',
-    r.trialEndsAt ? formatShortDate(r.trialEndsAt) : '',
+    r.renewalAt ? formatShortDate(r.renewalAt, timeZone) : '',
+    r.trialEndsAt ? formatShortDate(r.trialEndsAt, timeZone) : '',
     r.cancelUrl ?? '',
     r.source,
     r.attachmentPath ? path.basename(r.attachmentPath) : '',
@@ -91,6 +93,7 @@ function buildMarkdownSummary(
   month: string,
   receipts: ReceiptRecord[],
   totalsByCurrency: Record<string, number>,
+  timeZone: string,
   projectFilter?: string,
 ): string {
   const lines: string[] = [];
@@ -98,6 +101,7 @@ function buildMarkdownSummary(
   lines.push(`# Monthly receipt summary — ${formatMonthLabel(month)}${scope}`);
   lines.push('');
   lines.push(`Generated at: ${new Date().toISOString()}`);
+  lines.push(`Timezone: ${timeZone}`);
   lines.push(`Total receipts: ${receipts.length}`);
   lines.push('');
 
@@ -152,7 +156,7 @@ function buildMarkdownSummary(
     lines.push('| --- | --- | --- | --- | --- | ---: |');
     for (const r of receipts) {
       lines.push(
-        `| ${formatShortDate(r.chargedAt)} | ${markdownText(r.projectName)} | ${markdownText(r.vendor)} | ${r.billingCycle.replace('_', ' ')} | ${markdownText(r.invoiceNumber ?? '—')} | ${formatMoney(r.amountCents, r.currency)} |`,
+        `| ${formatShortDate(r.chargedAt, timeZone)} | ${markdownText(r.projectName)} | ${markdownText(r.vendor)} | ${r.billingCycle.replace('_', ' ')} | ${markdownText(r.invoiceNumber ?? '—')} | ${formatMoney(r.amountCents, r.currency)} |`,
       );
     }
   }
@@ -167,9 +171,11 @@ export function exportTaxBundle(
   repo: LedgerRepository,
   options: ExportTaxBundleOptions,
 ): ExportTaxBundleResult {
+  const tz = options.timezone ? validTimeZone(options.timezone) : repo.getConfig().timezone;
   const receipts = repo.listReceipts({
     month: options.month,
     project: options.project,
+    timezone: tz,
   });
 
   const sources = receipts
@@ -217,10 +223,11 @@ export function exportTaxBundle(
     written.push(file);
   };
   try {
-    write(csvPath, buildCsv(exportedReceipts, options.includeBom ?? false));
+    write(csvPath, buildCsv(exportedReceipts, options.includeBom ?? false, tz));
 
     const jsonPayload = {
       month: options.month,
+      timezone: tz,
       projectFilter: options.project ?? null,
       generatedAt: new Date().toISOString(),
       receiptCount: receipts.length,
@@ -233,6 +240,7 @@ export function exportTaxBundle(
       options.month,
       receipts,
       totalsByCurrency,
+      tz,
       options.project,
     );
     write(markdownPath, markdown);
@@ -247,6 +255,7 @@ export function exportTaxBundle(
 
     return {
       month: options.month,
+      timezone: tz,
       outDir,
       csvPath,
       jsonPath,

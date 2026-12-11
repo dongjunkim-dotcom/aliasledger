@@ -78,8 +78,9 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
   const conn = openLedgerDatabase(options.dataDir);
   const repo = new LedgerRepository(conn.db);
   const csrfToken = crypto.randomBytes(32).toString('hex');
+  const cspNonce = crypto.randomBytes(32).toString('hex');
   const requiredToken = process.env['ALIASLEDGER_INGEST_TOKEN'];
-  const html = renderDashboardHtml(csrfToken);
+  const html = renderDashboardHtml(csrfToken, cspNonce);
   let actualPort = port;
 
   const server = http.createServer({ maxHeaderSize: 16 * 1024 }, async (req, res) => {
@@ -89,13 +90,18 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
     res.setHeader(
       'content-security-policy',
       "default-src 'none'; script-src 'nonce-" +
-        csrfToken +
+        cspNonce +
         "'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     );
     try {
-      const authority = '127.0.0.1:' + actualPort;
-      if (req.headers.host !== authority) throw new InputError('Host is not allowed', 403);
-      if (req.headers.origin && req.headers.origin !== 'http://' + authority)
+      const allowedHosts = new Set([`127.0.0.1:${actualPort}`, `localhost:${actualPort}`]);
+      const allowedOrigins = new Set([
+        `http://127.0.0.1:${actualPort}`,
+        `http://localhost:${actualPort}`,
+      ]);
+      if (!req.headers.host || !allowedHosts.has(req.headers.host))
+        throw new InputError('Host is not allowed', 403);
+      if (req.headers.origin && !allowedOrigins.has(req.headers.origin))
         throw new InputError('Origin is not allowed', 403);
       if (req.headers['sec-fetch-site'] === 'cross-site')
         throw new InputError('Cross-site request is not allowed', 403);
@@ -142,8 +148,9 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
       }
 
       if (method === 'GET' && pathname === '/api/dashboard') {
+        const config = repo.getConfig();
         const monthParam = reqUrl.searchParams.get('month');
-        const month = monthParam ?? currentMonthKey();
+        const month = monthParam ?? currentMonthKey(new Date(), config.timezone);
         const summary = repo.getSpendSummary({ month });
         const allApprovals = repo.listApprovals({ status: 'all', limit: 50 });
         const pendingApprovals = repo.listApprovals({ status: 'pending' });
@@ -153,7 +160,6 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
         const receipts = repo.listReceipts({ month, limit: 100 });
         const recentOtps = repo.listRecentOtps(12);
         const policies = repo.listPolicies();
-        const config = repo.getConfig();
 
         sendJson(res, 200, {
           monthLabel: formatMonthLabel(summary.month),
@@ -173,6 +179,7 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
             baseEmail: config.baseEmail,
             customDomain: config.customDomain,
             defaultCurrency: config.defaultCurrency,
+            timezone: config.timezone,
           },
         });
         return;
@@ -222,7 +229,9 @@ export async function startUiServer(options: StartUiServerOptions = {}): Promise
 
       if (method === 'POST' && pathname === '/api/export') {
         const body = await readJsonBody(req);
-        const month = typeof body['month'] === 'string' ? body['month'] : currentMonthKey();
+        const tz = repo.getConfig().timezone;
+        const month =
+          typeof body['month'] === 'string' ? body['month'] : currentMonthKey(new Date(), tz);
         const project = typeof body['project'] === 'string' ? body['project'] : undefined;
         const outDir = containedOutputDir(path.join(conn.dataDir, 'exports'), crypto.randomUUID());
         const exported = exportTaxBundle(repo, {

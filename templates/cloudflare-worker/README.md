@@ -18,21 +18,21 @@ See the [Cloudflare email handler API](https://developers.cloudflare.com/email-r
 
 The Worker cannot call `127.0.0.1` on your computer. A separately configured tunnel/reverse proxy must expose **only** `POST /api/ingest`, reject every other route, and rewrite the upstream Host to `127.0.0.1:4310` (or your selected local port). Keep the full dashboard private. Use a dedicated, unpredictable secret and configure the same value on both ends. No tunnel is provisioned by this template.
 
-On POSIX:
+On POSIX (from the main repository directory):
 
 ```sh
 export ALIASLEDGER_INGEST_TOKEN="replace-with-your-private-secret"
-aliasledger ui
+node dist/cli/index.js ui
 ```
 
-On PowerShell:
+On PowerShell (from the main repository directory):
 
 ```powershell
 $env:ALIASLEDGER_INGEST_TOKEN = "replace-with-your-private-secret"
 node dist/cli/index.js ui
 ```
 
-Run the PowerShell UI command from the main repository directory. HTTP ingest stays disabled without a local token. The Worker skips ingestion when either endpoint or token is absent. Both sides use the `Authorization: Bearer` header; neither puts the token in the URL. The local server rejects nonlocal browser Origins even with a token.
+After `npm link`, you can substitute `aliasledger ui` in either shell. HTTP ingest stays disabled without a local token. The Worker skips ingestion when either endpoint or token is absent. Both sides use the `Authorization: Bearer` header; neither puts the token in the URL. The local server rejects nonlocal browser Origins even with a token.
 
 ## Limits and failures
 

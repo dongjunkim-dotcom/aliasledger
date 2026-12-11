@@ -48,6 +48,7 @@ it('reuses a suffixed replacement alias and separates vendors with colliding slu
   const conn = openLedgerDatabase(tempDir());
   cleanups.push(() => conn.close());
   const repo = new LedgerRepository(conn.db);
+  repo.setConfig({ baseEmail: 'owner@example.com' });
   const input = { project: 'project', vendor: 'A B' };
   const original = issueAlias(repo, input);
   repo.revokeAlias(original.alias.id);

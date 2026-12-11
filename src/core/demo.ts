@@ -33,7 +33,8 @@ export function seedDemoData(conn: LedgerConnection, now: Date = new Date()): De
   const repo = new LedgerRepository(conn.db);
   if (repo.listProjects().length || repo.listPolicies().length)
     throw new Error('Demo requires an empty ledger; choose a new data directory');
-  const thisMonth = currentMonthKey(now);
+  const tz = repo.getConfig().timezone;
+  const thisMonth = currentMonthKey(now, tz);
   const lastMonth = previousMonthKey(thisMonth);
 
   repo.setConfig({

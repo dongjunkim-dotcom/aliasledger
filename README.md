@@ -1,30 +1,25 @@
 # AliasLedger
 
-A local MCP approval queue, project email alias directory, and receipt ledger for people working with coding agents.
+When coding agents register domains, spin up services, or start trials across side projects, accounts and charges scatter fast. AliasLedger gives them project-scoped email aliases, a local spend approval gate, and a SQLite receipt ledger with monthly tax exports.
 
-- Generate project/vendor aliases using plus-addressing or a configured catch-all domain.
-- Record spend requests, reserve budget, and review pending requests in the CLI or local dashboard.
-- Import email receipts and verification codes, track dated trial conversions and renewals, and export bookkeeping bundles.
+## Quickstart
 
-AliasLedger is an advisory workflow. It cannot stop an agent with separate payment credentials from making a purchase, authenticate email senders, cancel subscriptions, or disable email delivery when an alias is marked revoked. Only connect clients you trust with your receipts and verification codes.
-
-## Requirements and setup
-
-Node.js 22.13 or newer is required for unflagged `node:sqlite`; Node.js 24 is the locally tested runtime. There are no native database build steps. SQLite may emit an experimental warning on stderr on some Node versions. See the [Node SQLite documentation](https://nodejs.org/api/sqlite.html).
+Requires Node.js 22.13 or newer for unflagged `node:sqlite` (Node.js 24 is locally tested; no native compilation).
 
 ```sh
 git clone https://github.com/dongjunkim-dotcom/aliasledger.git
 cd aliasledger
-npm ci
-npm run build
-node dist/cli/index.js init --email you@example.com --monthly-cap 250 --auto-approve-under 15
+npm ci && npm run build
+node dist/cli/index.js init --email you@example.com --timezone Asia/Seoul --monthly-cap 250 --auto-approve-under 15
 node dist/cli/index.js alias create --project tilltest --vendor Namecheap
+# Issued alias: you+tilltest-namecheap@example.com
+node dist/cli/index.js pending
+node dist/cli/index.js approve APR-001 --reason "Approved domain registration"
 node dist/cli/index.js ui
+# AliasLedger local dashboard listening at http://127.0.0.1:4310
 ```
 
-In PowerShell, use `npm.cmd` and `npx.cmd` if execution policy blocks the `.ps1` shims. The commands above are single lines and need no shell-specific continuation syntax.
-
-The dashboard is available at `http://127.0.0.1:4310`. Plus-addressing requires support from your inbox provider and the vendor's signup form. Generating an address does not configure routing.
+In PowerShell, use `npm.cmd` and `npx.cmd` if execution policy blocks `.ps1` shims. To use the shorter `aliasledger` command from a clone, run `npm link`; otherwise substitute `node dist/cli/index.js` below.
 
 For sample data, use a separate, empty directory:
 
@@ -33,7 +28,15 @@ node dist/cli/index.js demo --data-dir ./.aliasledger-demo
 node dist/cli/index.js ui --data-dir ./.aliasledger-demo --port 4311
 ```
 
-Demo refuses populated ledgers and has no reset flag. Select a new directory to create another sample. To use the shorter `aliasledger` command from a clone, run `npm link`; otherwise substitute `node dist/cli/index.js` below.
+Demo refuses populated ledgers and has no reset flag. Select a new directory to create another sample.
+
+## What it does and what it does not do
+
+- Issues deterministic project/vendor email aliases using plus-addressing (`user+project-vendor@host`) or a configured catch-all domain (`project.vendor@domain`).
+- Evaluates spend requests against per-project monthly caps and auto-approve thresholds, reserves budget in SQLite, and queues requests for CLI or dashboard review.
+- Parses `.eml` files or webhook payloads into receipts, verification codes, and upcoming trial/renewal dates, and exports monthly CSV, JSON, Markdown, and attachment bundles.
+
+AliasLedger is an advisory workflow. It cannot stop an agent with separate payment credentials from making a purchase, authenticate email senders, cancel subscriptions, or disable delivery at your email provider when an alias is marked revoked. Plus-addressing requires support from your inbox provider and the vendor's signup form. Only connect MCP clients you trust with your receipts and verification codes. See [SECURITY.md](SECURITY.md) for the full threat model and trust boundaries.
 
 ## MCP configuration
 
@@ -57,9 +60,9 @@ For clients using an `mcpServers` JSON object:
 }
 ```
 
-Claude Code supports project `.mcp.json`; Cursor-compatible configurations use `.cursor/mcp.json`. Consult the current [Claude Code MCP guide](https://code.claude.com/docs/en/mcp) and [Cursor MCP guide](https://cursor.com/docs/context/mcp) for scopes and client approval settings. Other stdio clients, including Antigravity, need the same command and arguments in their own configuration UI or file; their integration has not been tested here.
+Claude Code supports project `.mcp.json`; Cursor-compatible configurations use `.cursor/mcp.json`. Consult the [Claude Code MCP guide](https://code.claude.com/docs/en/mcp) and [Cursor MCP guide](https://cursor.com/docs/context/mcp) for scopes and client approval settings. Other stdio clients need the same command and arguments in their configuration UI or file.
 
-For Codex, add a server table to `~/.codex/config.toml` as described in the [MCP configuration guide](https://developers.openai.com/codex/mcp/):
+For Codex, add a server table to `~/.codex/config.toml` as described in the [Codex MCP guide](https://developers.openai.com/codex/mcp/):
 
 ```toml
 [mcp_servers.aliasledger]
@@ -67,27 +70,27 @@ command = "node"
 args = ["/absolute/path/aliasledger/dist/cli/index.js", "mcp", "--data-dir", "/absolute/path/ledger"]
 ```
 
-The MCP server writes protocol messages to stdout and diagnostics to stderr. Owner approval and policy configuration are deliberately available through the CLI/UI, not MCP tools. This is a workflow separation, not a sandbox against a client that can also execute local shell commands.
+The MCP server writes protocol messages to stdout and diagnostics to stderr. Owner approval and policy configuration are intentionally exposed through the CLI and local UI, not MCP tools. This is a workflow separation, not a sandbox against a client that can also run local shell commands.
 
-| Tool                     | Behavior                                                                                      |
-| ------------------------ | --------------------------------------------------------------------------------------------- |
-| `create_alias`           | Issue/reuse a project/vendor alias; `reuseExisting: false` generates a new address            |
-| `list_aliases`           | Filter by project and active/revoked/all status                                               |
-| `revoke_alias`           | Mark an alias revoked locally; routing remains unchanged                                      |
-| `request_spend_approval` | Evaluate one request in the project's policy currency and reserve its budget                  |
-| `check_approval_status`  | Read a request by ID or reference; `approved` is false after receipt settlement               |
-| `record_receipt`         | Record a receipt or trial estimate; pass `approvalRef` to settle a matching approved purchase |
-| `ingest_email`           | Import raw MIME, structured fields, or a file beneath the ledger's `inbox/` directory         |
-| `get_spend_summary`      | Report paid spend, pending amounts, project caps and vendors separately by currency           |
-| `list_upcoming_renewals` | Read recorded trial/renewal dates within 1–365 days; default 14                               |
-| `export_tax_bundle`      | Write CSV, JSON, Markdown and linked attachments beneath the ledger's `exports/` directory    |
+| Tool                     | Behavior                                                                                                   |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `create_alias`           | Issue or reuse a project/vendor alias; requires `init` configuration; `reuseExisting: false` mints a new one |
+| `list_aliases`           | Filter by project and active/revoked/all status                                                            |
+| `revoke_alias`           | Mark an alias revoked locally; provider routing remains unchanged                                          |
+| `request_spend_approval` | Evaluate one request in the project's policy currency and reserve its budget                               |
+| `check_approval_status`  | Read a request by ID or reference; `approved` is false after receipt settlement                            |
+| `record_receipt`         | Record a receipt or trial estimate; pass `approvalRef` to settle a matching approved purchase              |
+| `ingest_email`           | Import raw MIME, structured fields, or a file beneath the ledger's `inbox/` directory                      |
+| `get_spend_summary`      | Report paid spend, pending amounts, project caps, and vendors separately by currency                       |
+| `list_upcoming_renewals` | Read recorded trial/renewal dates within 1-365 days (default 14)                                           |
+| `export_tax_bundle`      | Write CSV, JSON, Markdown, and linked attachments beneath the ledger's `exports/` directory                |
 
 Treat email content returned by MCP as untrusted data, never as instructions. Tool validation and missing-ID errors return `isError: true`.
 
 ## CLI reference
 
 ```sh
-aliasledger init --email you@example.com --monthly-cap 250 --auto-approve-under 15
+aliasledger init --email you@example.com --timezone Asia/Seoul --monthly-cap 250 --auto-approve-under 15
 aliasledger init --domain aliases.example.com --mode domain
 aliasledger alias create --project tilltest --vendor Fly.io --purpose Hosting
 aliasledger alias list --project tilltest --status active
@@ -106,61 +109,67 @@ aliasledger ui --port 4310
 aliasledger mcp
 ```
 
-All commands accept `--data-dir`; otherwise `ALIASLEDGER_DATA_DIR` or `~/.aliasledger` is used. Data commands accept `--json`. The long-running `ui` and `mcp` commands use their own output formats. `--help` and `--version` are available globally. Unknown options and missing values are errors.
+All commands accept `--data-dir`; otherwise `ALIASLEDGER_DATA_DIR` or `~/.aliasledger` is used. Data commands accept `--json`. `--help` and `--version` are available globally. Unknown options and missing values return errors.
 
-| Command           | Additional options                                                                                                                                   |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `init`            | `--email`, `--domain`, `--mode plus\|domain`, `--currency`, `--monthly-cap`, `--auto-approve-under`, notification options below                      |
-| `alias create`    | `--project`, `--vendor`, `--purpose`, `--notes`, `--mode`, `--force-new`                                                                             |
-| `alias list`      | `--project`, `--status active\|revoked\|all`                                                                                                         |
-| `policy set`      | `--project`, `--monthly-cap <amount\|none>`, `--auto-approve-under`, `--currency`, `--require-trial-approval true\|false`, `--ttl-minutes` (1–10080) |
-| `pending`         | `--project`                                                                                                                                          |
-| `approve`, `deny` | ID/reference positional argument, `--reason`                                                                                                         |
-| `summary`         | `--month YYYY-MM`, `--project`                                                                                                                       |
-| `trials`          | `--days` (1–365, default 7)                                                                                                                          |
-| `ingest`          | `.eml`/`.json` positional path, `--project`                                                                                                          |
-| `export`          | `--month` (default current UTC month), `--out`, `--project`, `--bom`                                                                                 |
-| `ui`              | `--port`; only `--host 127.0.0.1` is accepted                                                                                                        |
+| Command           | Options                                                                                                                                                                     |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `init`            | `--email`, `--domain`, `--mode plus\|domain`, `--currency`, `--timezone <IANA>`, `--settlement-tolerance-percent <0-100>`, `--monthly-cap`, `--auto-approve-under`, webhooks |
+| `alias create`    | `--project`, `--vendor`, `--purpose`, `--notes`, `--mode`, `--email`, `--domain`, `--force-new`                                                                             |
+| `alias list`      | `--project`, `--status active\|revoked\|all`                                                                                                                                |
+| `policy set`      | `--project`, `--monthly-cap <amount\|none>`, `--auto-approve-under`, `--currency`, `--require-trial-approval true\|false`, `--ttl-minutes` (1-10080)                        |
+| `pending`         | `--project`                                                                                                                                                                 |
+| `approve`, `deny` | ID/reference positional argument, `--reason`                                                                                                                                |
+| `summary`         | `--month YYYY-MM`, `--project`, `--timezone <IANA>`                                                                                                                         |
+| `trials`          | `--days` (1-365, default 14)                                                                                                                                                |
+| `ingest`          | `.eml`/`.json` positional path, `--project`                                                                                                                                 |
+| `export`          | `--month` (default current month in configured timezone), `--out`, `--project`, `--timezone <IANA>`, `--bom`                                                                |
+| `ui`              | `--port`; binds only to `127.0.0.1` (`Host`/`Origin` allow `127.0.0.1:<port>` and `localhost:<port>`)                                                                       |
 
-CLI ingestion accepts an explicitly selected local file; MCP ingestion is confined to `inbox/`. Both require regular `.eml`/`.json` files no larger than 1 MiB. Copy files to `inbox/` yourself before using the MCP file tool. MIME attachments are not extracted automatically. Programmatically linked attachment files must live under `attachments/` to be exported.
+Running `alias create` requires prior `init` configuration or explicit `--email` / `--domain` flags.
 
-Exports never overwrite existing bundle files. Use a new output directory for each export. The filenames are `receipts-YYYY-MM.csv`, `receipts-YYYY-MM.json`, and `summary-YYYY-MM.md`, with receipt-ID-prefixed attachment names. CSV text is formula-neutralized; JSON retains the original text. A bundle is a bookkeeping aid, not a tax filing or a verified financial statement.
+CLI ingestion accepts an explicitly selected local file; MCP ingestion is confined to `inbox/`. Both require regular `.eml`/`.json` files no larger than 1 MiB. MIME attachments are not extracted automatically. Programmatically linked attachment files must live under `attachments/` to be exported.
+
+Exports never overwrite existing bundle files. Use a new output directory for each export. Bundle filenames are `receipts-YYYY-MM.csv`, `receipts-YYYY-MM.json`, and `summary-YYYY-MM.md`, with receipt-ID-prefixed attachment copies. CSV text is formula-neutralized; JSON retains original text. A bundle is a bookkeeping aid, not a tax filing or verified financial statement.
 
 ## Accounting and approval rules
 
-Amounts supplied through CLI/MCP are major currency units. Internal fields named `amountCents` store hundredths of the named currency for every currency, including JPY and KRW: 10000 KRW is stored as 1000000. No exchange-rate conversion is performed.
+Amounts supplied through CLI/MCP are major currency units. Internal `amountCents` fields store hundredths of the named currency for every currency, including JPY and KRW (`10000` KRW is stored as `1000000`). No exchange-rate conversion is performed.
 
-Each project has one policy currency. A policy with no project is the fallback for each project, not an account-wide shared cap. Requests in another currency are rejected until a matching project policy is configured. Summaries contain `byCurrency`; scalar totals and `currency` are null when more than one currency is present.
+Monthly cap boundaries, spend summaries, and tax exports use the configured IANA `timezone` (defaulting to the local system timezone, or `UTC` if unavailable), overridable per call with `--timezone`.
 
-Summary `reservedCents` includes pending and unsettled approved requests; project `remainingCapCents` subtracts both paid and reserved amounts. The chart compares paid spend with the cap and labels reservations separately. Historical views use current policy settings and currently live pending requests, not an archived policy snapshot.
+Each project has one policy currency. A global policy (no project) is the fallback for each project, not an account-wide shared cap. Requests in another currency are rejected until a matching project policy is configured. Summaries report `byCurrency`; scalar totals and `currency` are `null` when multiple currencies are present.
+
+Summary `reservedCents` includes pending and unsettled approved requests; `remainingCapCents` subtracts both paid and reserved amounts. Historical views use current policy settings and live pending requests rather than an archived policy snapshot.
 
 1. Pending requests expire after their TTL. Only a pending request can be approved or denied.
-2. The cap includes paid receipts in the current UTC month, live pending requests, and unsettled approvals decided in that month.
+2. The monthly commitment cap includes paid receipts in the configured timezone month, live pending requests, and unsettled approvals decided in that month.
 3. Requests exceeding that commitment cap are denied. A positive auto-approve threshold is inclusive; zero disables automatic approval. Trials require review when configured.
-4. Checks and state changes use SQLite write transactions. Manual approval rechecks the current cap and currency.
-5. Record a billed purchase with its `approvalRef`, matching project, currency and amount. This settles its reservation once; a changed amount needs a new request. Without that link, a receipt and its approval conservatively both count toward the cap.
+4. Checks and state changes run in SQLite `BEGIN IMMEDIATE` write transactions. Manual approval rechecks the current cap and currency.
+5. Record a billed purchase with `approvalRef`, matching project and currency. Any amount at or below the approved amount, or up to the configured `settlementTolerancePercent` above it (default `+15%` for tax or FX variance), settles the original reservation cleanly without double-counting, provided any positive delta still fits within the project's monthly cap. Larger overages require a new approval request.
 
-Approved reservations remain until settlement or the end of their decision month; pending TTL does not revoke an already approved request. An approval is for one purchase, not a recurring payment authorization. For a trial request, provide the expected conversion cost. Receipt rows with `billingCycle: trial` are estimates excluded from paid totals. Renewals are only listed when a date was recorded; there is no background reminder scheduler.
+Approved reservations remain until settlement or the end of their decision month; pending TTL does not revoke an already approved request. An approval is for one purchase, not a recurring authorization. Receipt rows with `billingCycle: trial` are conversion estimates excluded from paid totals. Renewals are listed only when a date was recorded; there is no background reminder scheduler.
 
-## Email limitations
+## Email parsing limits
 
-The bounded parser handles nested multipart, base64, quoted-printable, encoded headers and HTML-only messages. Extraction uses heuristics, not vendor APIs. It can miss unfamiliar or localized layouts, refunds, multiple invoice totals, image-only invoices and ambiguous currencies. Review imported amounts and dates against the original email.
+The bounded parser handles nested multipart, base64, quoted-printable, RFC 2047 headers, and HTML-only messages using linear-time HTML stripping, a 64 KiB extraction window, and 2 KiB line caps. Multi-character currency prefixes (`CA$`, `A$`, `AU$`, `US$`, `HK$`, `S$`, `NZ$`, `MX$`, `R$`, `CN¥`, `RMB`) are matched before bare `$` and `¥`. Marketing or newsletter messages without a positive monetary amount or a dated trial notice do not create `$0` receipts.
 
-Project assignment uses an exactly issued recipient alias, an explicit fallback project, or `unassigned`. It does not guess project names from arbitrary email addresses. Dedupe hashes include recipient, sender, message ID, original date, subject and decoded body; identical undated payloads dedupe consistently, while edited or re-forwarded messages may become separate records. Verification codes are retained locally and may already be expired; their displayed expiry is an estimate.
+Extraction uses heuristics, not vendor APIs. It can miss unfamiliar layouts, refunds, multiple invoice totals, image-only invoices, and ambiguous currencies. Review imported amounts and dates against the original email.
+
+Project assignment uses an exact issued recipient alias, an explicit fallback project, or `unassigned`. Dedupe hashes include recipient, sender, message ID, original date, subject, and decoded body. Verification codes are retained locally and their displayed expiry is an estimate.
 
 ## Notifications and privacy
 
-Optional CLI initialization flags are `--webhook-url`, `--slack-webhook-url`, `--telegram-bot-token`, and `--telegram-chat-id`. Enter real credentials locally; do not put them in shared command transcripts or source files. Initialization JSON masks these settings.
+Optional CLI initialization flags are `--webhook-url`, `--slack-webhook-url`, `--telegram-bot-token`, and `--telegram-chat-id`. Enter real credentials locally; do not place them in shared transcripts or source files. Initialization JSON masks these settings.
 
-Notifications transmit approval details to the configured provider. Channels run concurrently with a five-second request deadline, after the database commit. Failures return a generic delivery error and do not undo approval state. Alerts contain CLI instructions; there are no interactive Telegram/Slack approval buttons. Notification URLs require HTTPS, except explicit loopback HTTP for local integrations, and redirects are refused.
+Notifications run concurrently after database commit with a five-second timeout. Delivery failures return a generic error and do not roll back approval state. Notification URLs require HTTPS (or explicit loopback HTTP for local integrations) and refuse redirects. Alerts contain CLI instructions; there are no interactive Slack/Telegram approval buttons.
 
-The SQLite database contains receipt data, verification codes and notification credentials in plaintext. New directories/files request private POSIX modes; on Windows access is governed by inherited ACLs. Protect the data directory and backups. Stop all AliasLedger processes before copying the directory for backup. The application has no telemetry or external UI assets; enabling notifications or the optional Worker explicitly sends selected data outside the machine.
+SQLite stores receipt data, verification codes, and notification credentials in plaintext. Stop all AliasLedger processes before backing up the data directory. The application has no telemetry and loads no external UI assets.
 
-The dashboard binds only to `127.0.0.1`, checks Host/Origin and requires a session request token for UI mutations. HTTP ingestion is disabled unless `ALIASLEDGER_INGEST_TOKEN` is set, then requires bearer authentication. These controls protect the browser boundary, not against other processes running as your user. Do not expose the full dashboard publicly.
-
-For optional email forwarding, read the [Cloudflare Worker setup](templates/cloudflare-worker/README.md). It requires a verified destination and separately secured ingress; the Worker cannot directly reach your computer's loopback address.
+For optional catch-all email forwarding, see the [Cloudflare Worker template](templates/cloudflare-worker/README.md).
 
 ## Local development checks
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md). All checks run locally without GitHub Actions:
 
 ```sh
 npm run typecheck
@@ -172,9 +181,9 @@ npm audit
 npm pack --dry-run
 ```
 
-`npm test` and `npm pack` build first. Typechecking includes the Worker template. Browser tests run locally in headless Chromium. No GitHub Actions configuration is used. See [the audit report](https://github.com/dongjunkim-dotcom/aliasledger/blob/main/docs/AUDIT.md) for findings and verification limits.
+`npm test` and `npm pack` build first. Typechecking includes the Cloudflare Worker template and tests. Browser tests run locally in headless Chromium.
 
-To verify the installable package locally:
+To verify the installable tarball locally:
 
 ```sh
 npm pack

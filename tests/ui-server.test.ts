@@ -30,7 +30,9 @@ describe('local UI HTTP server', () => {
       const htmlRes = await fetch(ui.url);
       expect(htmlRes.status).toBe(200);
       const html = await htmlRes.text();
-      const csrf = /nonce="([a-f0-9]+)"/.exec(html)![1]!;
+      const nonce = /nonce="([a-f0-9]+)"/.exec(html)![1]!;
+      const csrf = /'x-aliasledger-csrf':\s*'([a-f0-9]+)'/.exec(html)![1]!;
+      expect(csrf).not.toBe(nonce);
       expect(html).toContain('AliasLedger');
       expect(html).toContain('tabular-nums');
       expect(html).not.toContain('cdn.jsdelivr');

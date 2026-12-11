@@ -66,14 +66,32 @@ export function issueAlias(repo: LedgerRepository, input: CreateAliasInput): Cre
     const effectiveDomain = input.customDomain ?? config.customDomain;
     const effectiveBaseEmail = input.baseEmail ?? config.baseEmail;
     const mode: AliasMode =
-      input.mode ?? (config.aliasMode === 'domain' && effectiveDomain ? 'domain' : 'plus');
+      input.mode ??
+      (input.customDomain
+        ? 'domain'
+        : input.baseEmail
+          ? 'plus'
+          : config.aliasMode === 'domain' && effectiveDomain
+            ? 'domain'
+            : 'plus');
+
+    if (mode === 'domain' && !effectiveDomain) {
+      throw new InputError(
+        'Custom domain mode requires a configured domain. Run "aliasledger init --domain <domain> --mode domain" or pass --domain',
+      );
+    }
+    if (mode === 'plus' && !effectiveBaseEmail) {
+      throw new InputError(
+        'Alias creation requires a configured base email or custom domain. Run "aliasledger init --email <address>" or pass --email / --domain',
+      );
+    }
 
     const addressFor = (suffix: number) =>
       buildAliasAddress({
         mode,
         projectSlug: project.slug,
         vendorSlug,
-        baseEmail: effectiveBaseEmail,
+        baseEmail: effectiveBaseEmail ?? '',
         customDomain: effectiveDomain,
         suffix,
       });

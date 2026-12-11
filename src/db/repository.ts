@@ -2,12 +2,15 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import {
   InputError,
+  defaultTimeZone,
   requireText,
   validCurrency,
   validDate,
   validMoney,
   validDomain,
   validEmail,
+  validSettlementTolerancePercent,
+  validTimeZone,
   httpUrl,
 } from '../core/validation.js';
 import type { DatabaseSync } from 'node:sqlite';
@@ -32,9 +35,11 @@ import type {
 
 export const DEFAULT_CONFIG: LedgerConfig = {
   aliasMode: 'plus',
-  baseEmail: 'builder@example.com',
+  baseEmail: null,
   customDomain: null,
   defaultCurrency: 'USD',
+  timezone: defaultTimeZone(),
+  settlementTolerancePercent: 15,
   webhookUrl: null,
   telegramBotToken: null,
   telegramChatId: null,
@@ -49,9 +54,53 @@ export function slugify(input: string): string {
   return `${cleaned.slice(0, 36).replace(/-+$/, '') || 'project'}-${hash}`;
 }
 
-export function currentMonthKey(date: Date = new Date()): string {
-  const year = date.getUTCFullYear();
-  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+function wallClockAsUtcMs(utcMs: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(utcMs));
+  const num = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  return Date.UTC(
+    num('year'),
+    num('month') - 1,
+    num('day'),
+    num('hour'),
+    num('minute'),
+    num('second'),
+    0,
+  );
+}
+
+function startOfMonthUtcIso(year: number, month1Based: number, timeZone: string): string {
+  const targetWallMs = Date.UTC(year, month1Based - 1, 1, 0, 0, 0, 0);
+  if (timeZone === 'UTC') return new Date(targetWallMs).toISOString();
+  const offset1 = wallClockAsUtcMs(targetWallMs, timeZone) - targetWallMs;
+  const guess = targetWallMs - offset1;
+  const offset2 = wallClockAsUtcMs(guess, timeZone) - guess;
+  return new Date(targetWallMs - offset2).toISOString();
+}
+
+export function currentMonthKey(date: Date = new Date(), timeZone: string = 'UTC'): string {
+  const tz = timeZone === 'UTC' ? 'UTC' : validTimeZone(timeZone);
+  if (tz === 'UTC') {
+    const year = date.getUTCFullYear();
+    const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+    return `${year}-${month}`;
+  }
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+  }).formatToParts(date);
+  const year = parts.find((p) => p.type === 'year')?.value;
+  const month = parts.find((p) => p.type === 'month')?.value;
+  if (!year || !month) throw new InputError('Unable to resolve month in timezone');
   return `${year}-${month}`;
 }
 
@@ -62,10 +111,13 @@ export function previousMonthKey(monthKey: string): string {
   const year = Number(match[1]);
   const month = Number(match[2]);
   const d = new Date(Date.UTC(year, month - 2, 1));
-  return currentMonthKey(d);
+  return currentMonthKey(d, 'UTC');
 }
 
-export function monthDateBounds(monthKey: string): { startIso: string; endIso: string } {
+export function monthDateBounds(
+  monthKey: string,
+  timeZone: string = 'UTC',
+): { startIso: string; endIso: string } {
   const match = /^(\d{4})-(\d{2})$/.exec(monthKey);
   if (!match) {
     throw new InputError('Invalid month format. Expected YYYY-MM');
@@ -75,11 +127,12 @@ export function monthDateBounds(monthKey: string): { startIso: string; endIso: s
   if (month < 1 || month > 12 || year < 1000 || year > 9998) {
     throw new InputError('Month must be between 1000-01 and 9998-12');
   }
-  const start = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0, 0));
-  const end = new Date(Date.UTC(year, month, 1, 0, 0, 0, 0));
+  const tz = timeZone === 'UTC' ? 'UTC' : validTimeZone(timeZone);
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
   return {
-    startIso: start.toISOString(),
-    endIso: end.toISOString(),
+    startIso: startOfMonthUtcIso(year, month, tz),
+    endIso: startOfMonthUtcIso(nextYear, nextMonth, tz),
   };
 }
 
@@ -115,11 +168,17 @@ export class LedgerRepository {
       value: string;
     }>;
     const map = new Map<string, string>(rows.map((r) => [r.key, r.value]));
+    const rawTolerance = map.get('settlement_tolerance_percent');
+    const parsedTolerance = rawTolerance !== undefined ? Number(rawTolerance) : NaN;
     return {
       aliasMode: (map.get('alias_mode') as AliasMode | undefined) ?? DEFAULT_CONFIG.aliasMode,
-      baseEmail: map.get('base_email') ?? DEFAULT_CONFIG.baseEmail,
+      baseEmail: map.get('base_email') || null,
       customDomain: map.get('custom_domain') || null,
       defaultCurrency: map.get('default_currency') ?? DEFAULT_CONFIG.defaultCurrency,
+      timezone: map.get('timezone') || defaultTimeZone(),
+      settlementTolerancePercent: Number.isInteger(parsedTolerance)
+        ? parsedTolerance
+        : DEFAULT_CONFIG.settlementTolerancePercent,
       webhookUrl: map.get('webhook_url') || null,
       telegramBotToken: map.get('telegram_bot_token') || null,
       telegramChatId: map.get('telegram_chat_id') || null,
@@ -134,6 +193,11 @@ export class LedgerRepository {
       if (partial.baseEmail) partial.baseEmail = validEmail(partial.baseEmail);
       if (partial.customDomain) partial.customDomain = validDomain(partial.customDomain);
       if (partial.defaultCurrency) partial.defaultCurrency = validCurrency(partial.defaultCurrency);
+      if (partial.timezone) partial.timezone = validTimeZone(partial.timezone);
+      if (partial.settlementTolerancePercent !== undefined)
+        partial.settlementTolerancePercent = validSettlementTolerancePercent(
+          partial.settlementTolerancePercent,
+        );
       if (partial.webhookUrl) partial.webhookUrl = httpUrl(partial.webhookUrl, true);
       if (partial.slackWebhookUrl) partial.slackWebhookUrl = httpUrl(partial.slackWebhookUrl, true);
       const now = new Date().toISOString();
@@ -142,6 +206,13 @@ export class LedgerRepository {
         ['base_email', partial.baseEmail],
         ['custom_domain', partial.customDomain],
         ['default_currency', partial.defaultCurrency],
+        ['timezone', partial.timezone],
+        [
+          'settlement_tolerance_percent',
+          partial.settlementTolerancePercent !== undefined
+            ? String(partial.settlementTolerancePercent)
+            : undefined,
+        ],
         ['webhook_url', partial.webhookUrl],
         ['telegram_bot_token', partial.telegramBotToken],
         ['telegram_chat_id', partial.telegramChatId],
@@ -670,11 +741,13 @@ export class LedgerRepository {
         const policy = this.getEffectivePolicy(existing.projectId);
         if (policy.currency !== existing.currency)
           throw new InputError('Approval currency does not match the current policy', 409);
+        const tz = this.getConfig().timezone;
         const committed = this.getProjectMonthCommitmentCents(
           existing.projectId,
-          currentMonthKey(new Date(now)),
+          currentMonthKey(new Date(now), tz),
           existing.currency,
           existing.id,
+          tz,
         );
         if (
           policy.monthlyCapCents !== null &&
@@ -735,20 +808,29 @@ export class LedgerRepository {
       if (input.cancelUrl) input.cancelUrl = httpUrl(input.cancelUrl);
       if (input.aliasId && this.getAliasById(input.aliasId)?.projectId !== input.projectId)
         throw new InputError('Alias must belong to the receipt project');
+      const config = this.getConfig();
       const approval =
         input.approvalRef === undefined ? null : this.getApprovalByIdOrRef(input.approvalRef);
-      if (
-        input.approvalRef !== undefined &&
-        (!approval ||
+      if (input.approvalRef !== undefined) {
+        if (
+          !approval ||
           approval.status !== 'approved' ||
           approval.projectId !== input.projectId ||
           approval.currency !== input.currency ||
-          approval.amountCents !== input.amountCents ||
-          input.billingCycle === 'trial')
-      ) {
-        throw new InputError(
-          'Receipt must match an approved request by project, currency and amount; trials cannot settle payments',
+          input.billingCycle === 'trial'
+        ) {
+          throw new InputError(
+            'Receipt must match an approved request by project and currency; trials cannot settle payments',
+          );
+        }
+        const maxAllowedCents = Math.round(
+          approval.amountCents * (1 + config.settlementTolerancePercent / 100),
         );
+        if (input.amountCents > maxAllowedCents) {
+          throw new InputError(
+            `Receipt amount exceeds approved amount plus ${config.settlementTolerancePercent}% settlement tolerance`,
+          );
+        }
       }
       const dedupeHash =
         input.dedupeHash ??
@@ -781,12 +863,39 @@ export class LedgerRepository {
         .get(dedupeHash) as Record<string, unknown> | undefined;
 
       if (existing) {
-        if (approval && Number(existing['approval_id']) !== approval.id)
+        const existingApprovalId =
+          existing['approval_id'] === null || existing['approval_id'] === undefined
+            ? null
+            : Number(existing['approval_id']);
+        if (approval && existingApprovalId !== approval.id) {
+          if (existingApprovalId === null) {
+            throw new InputError('Receipt was already recorded without an approval link', 409);
+          }
           throw new InputError('Receipt already belongs to another approval', 409);
+        }
         return { receipt: mapReceipt(existing), deduplicated: true };
       }
 
       if (approval?.settledAt) throw new InputError('Approval already has a receipt', 409);
+      if (approval && input.amountCents > approval.amountCents) {
+        const policy = this.getEffectivePolicy(input.projectId);
+        if (policy.monthlyCapCents !== null && policy.currency === input.currency) {
+          const monthKey = currentMonthKey(new Date(input.chargedAt), config.timezone);
+          const committedWithoutApproval = this.getProjectMonthCommitmentCents(
+            input.projectId,
+            monthKey,
+            input.currency,
+            approval.id,
+            config.timezone,
+          );
+          if (committedWithoutApproval + input.amountCents > policy.monthlyCapCents) {
+            throw new InputError(
+              'Settling receipt exceeds the project monthly cap including reservations',
+              409,
+            );
+          }
+        }
+      }
       const now = new Date().toISOString();
       const res = this.db
         .prepare(
@@ -835,7 +944,12 @@ export class LedgerRepository {
     return row ? mapReceipt(row) : null;
   }
 
-  listReceipts(filters?: { project?: string; month?: string; limit?: number }): ReceiptRecord[] {
+  listReceipts(filters?: {
+    project?: string;
+    month?: string;
+    limit?: number;
+    timezone?: string;
+  }): ReceiptRecord[] {
     const clauses: string[] = [];
     const params: Array<string | number> = [];
 
@@ -845,7 +959,8 @@ export class LedgerRepository {
       params.push(slug, filters.project.trim());
     }
     if (filters?.month) {
-      const { startIso, endIso } = monthDateBounds(filters.month);
+      const tz = filters.timezone ? validTimeZone(filters.timezone) : this.getConfig().timezone;
+      const { startIso, endIso } = monthDateBounds(filters.month, tz);
       clauses.push('r.charged_at >= ? AND r.charged_at < ?');
       params.push(startIso, endIso);
     }
@@ -871,10 +986,13 @@ export class LedgerRepository {
 
   getProjectMonthSpendCents(
     projectId: number,
-    monthKey = currentMonthKey(),
+    monthKey?: string,
     currency = this.getEffectivePolicy(projectId).currency,
+    timezone?: string,
   ): number {
-    const { startIso, endIso } = monthDateBounds(monthKey);
+    const tz = timezone ? validTimeZone(timezone) : this.getConfig().timezone;
+    const effectiveMonth = monthKey ?? currentMonthKey(new Date(), tz);
+    const { startIso, endIso } = monthDateBounds(effectiveMonth, tz);
     const row = this.db
       .prepare(
         `SELECT COALESCE(SUM(amount_cents), 0) AS total FROM receipts
@@ -889,8 +1007,10 @@ export class LedgerRepository {
     month: string,
     currency: string,
     excludeApproval = 0,
+    timezone?: string,
   ): number {
-    const { startIso, endIso } = monthDateBounds(month);
+    const tz = timezone ? validTimeZone(timezone) : this.getConfig().timezone;
+    const { startIso, endIso } = monthDateBounds(month, tz);
     const row = this.db
       .prepare(
         `SELECT COALESCE(SUM(amount_cents), 0) AS total FROM approvals
@@ -898,16 +1018,22 @@ export class LedgerRepository {
       AND (status = 'pending' OR (status = 'approved' AND decided_at >= ? AND decided_at < ?))`,
       )
       .get(projectId, currency, excludeApproval, startIso, endIso) as { total: number };
-    return this.getProjectMonthSpendCents(projectId, month, currency) + Number(row.total);
+    return this.getProjectMonthSpendCents(projectId, month, currency, tz) + Number(row.total);
   }
 
-  getSpendSummary(options?: { project?: string; month?: string }): SpendSummaryResult {
+  getSpendSummary(options?: {
+    project?: string;
+    month?: string;
+    timezone?: string;
+  }): SpendSummaryResult {
     this.expireStaleApprovals();
-    const month = options?.month ?? currentMonthKey();
-    const curr = monthDateBounds(month);
+    const config = this.getConfig();
+    const tz = options?.timezone ? validTimeZone(options.timezone) : config.timezone;
+    const month = options?.month ?? currentMonthKey(new Date(), tz);
+    const curr = monthDateBounds(month, tz);
     const previousMonth = previousMonthKey(month);
-    const prev = monthDateBounds(previousMonth);
-    const defaultCurrency = this.getConfig().defaultCurrency;
+    const prev = monthDateBounds(previousMonth, tz);
+    const defaultCurrency = config.defaultCurrency;
     const projects = options?.project
       ? [this.getProjectByNameOrSlug(options.project)].filter((p) => p !== null)
       : this.listProjects();
@@ -1052,6 +1178,7 @@ export class LedgerRepository {
     return {
       month,
       previousMonth,
+      timezone: tz,
       currency: single?.currency ?? null,
       totalSpentCents: single?.totalSpentCents ?? null,
       previousMonthTotalSpentCents: single?.previousMonthTotalSpentCents ?? null,

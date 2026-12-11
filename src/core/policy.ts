@@ -63,9 +63,10 @@ export async function evaluateSpendApproval(
       if (!alias || alias.projectId !== project.id || alias.status !== 'active')
         throw new InputError('Alias must be active and belong to the request project');
     }
-    const month = currentMonthKey(now);
-    const monthSpentCents = repo.getProjectMonthSpendCents(project.id, month, currency);
-    const committed = repo.getProjectMonthCommitmentCents(project.id, month, currency);
+    const tz = repo.getConfig().timezone;
+    const month = currentMonthKey(now, tz);
+    const monthSpentCents = repo.getProjectMonthSpendCents(project.id, month, currency, tz);
+    const committed = repo.getProjectMonthCommitmentCents(project.id, month, currency, 0, tz);
     const projectedMonthSpentCents = committed + input.amountCents;
     const isTrial = input.billingCycle === 'trial' || input.trialDays !== undefined;
     const blockedByCap =

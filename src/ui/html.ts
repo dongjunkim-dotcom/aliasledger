@@ -1,4 +1,4 @@
-export function renderDashboardHtml(csrfToken = ''): string {
+export function renderDashboardHtml(csrfToken = '', cspNonce = csrfToken): string {
   return String.raw`<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -310,6 +310,42 @@ export function renderDashboardHtml(csrfToken = ''): string {
     .btn:active {
       transform: scale(0.98);
     }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+      pointer-events: none;
+    }
+
+    .fw-medium {
+      font-weight: 500;
+    }
+
+    .text-secondary {
+      color: var(--text-secondary);
+    }
+
+    .grid-span-all {
+      grid-column: 1 / -1;
+    }
+
+    .subsection-divider {
+      margin-top: 24px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border-hairline);
+    }
+
+    .subsection-header {
+      margin-bottom: 12px;
+    }
+
+    .subsection-title {
+      font-size: 14px;
+    }
+
+    .swatch-accent { background: #0f766e; }
+    .swatch-spend { background: #525252; }
+    .swatch-cap { background: #d4d4d8; }
 
     button:focus-visible,
     a:focus-visible,
@@ -1111,9 +1147,9 @@ export function renderDashboardHtml(csrfToken = ''): string {
               <div class="toolbar-group"><select class="select" id="reporting-currency" aria-label="Chart currency"></select><span class="card-meta" id="chart-cap-meta"></span></div>
             </div>
             <div class="chart-legend">
-              <span class="legend-item"><span class="legend-swatch" style="background:#0f766e"></span>Highest utilization</span>
-              <span class="legend-item"><span class="legend-swatch" style="background:#525252"></span>Monthly spend</span>
-              <span class="legend-item"><span class="legend-swatch" style="background:#d4d4d8"></span>Unspent cap</span>
+              <span class="legend-item"><span class="legend-swatch swatch-accent"></span>Highest utilization</span>
+              <span class="legend-item"><span class="legend-swatch swatch-spend"></span>Monthly spend</span>
+              <span class="legend-item"><span class="legend-swatch swatch-cap"></span>Unspent cap</span>
             </div>
             <div class="chart-wrap" id="spend-chart"></div>
             <div class="vendor-strip">
@@ -1139,9 +1175,9 @@ export function renderDashboardHtml(csrfToken = ''): string {
           </div>
           <div class="approval-list" id="pending-approvals-list"></div>
 
-          <div id="recent-decisions-wrap" style="margin-top:24px;padding-top:16px;border-top:1px solid var(--border-hairline);">
-            <div class="card-header" style="margin-bottom:12px;">
-              <h3 class="card-title" style="font-size:14px;">Recent gate decisions</h3>
+          <div id="recent-decisions-wrap" class="subsection-divider">
+            <div class="card-header subsection-header">
+              <h3 class="card-title subsection-title">Recent gate decisions</h3>
               <span class="card-meta">Audit log</span>
             </div>
             <div class="table-wrap">
@@ -1229,9 +1265,9 @@ export function renderDashboardHtml(csrfToken = ''): string {
             </table>
           </div>
 
-          <div style="margin-top:24px;padding-top:16px;border-top:1px solid var(--border-hairline);">
-            <div class="card-header" style="margin-bottom:12px;">
-              <h3 class="card-title" style="font-size:14px;">Recent verification codes</h3>
+          <div class="subsection-divider">
+            <div class="card-header subsection-header">
+              <h3 class="card-title subsection-title">Recent verification codes</h3>
               <span class="card-meta">Extracted from ingested emails</span>
             </div>
             <div class="otp-grid" id="otps-grid"></div>
@@ -1265,7 +1301,7 @@ export function renderDashboardHtml(csrfToken = ''): string {
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script nonce="${csrfToken}">
+  <script nonce="${cspNonce}">
     (function () {
       async function request(url, options = {}) {
         const res = await fetch(url, {...options, headers: {...options.headers,
@@ -1322,6 +1358,14 @@ export function renderDashboardHtml(csrfToken = ''): string {
       function shortDate(iso) {
         if (!iso) return '—';
         return escapeHtml(String(iso).slice(0, 10));
+      }
+
+      function formatExpiryUtc(iso) {
+        if (!iso) return '—';
+        const todayUtc = new Date().toISOString().slice(0, 10);
+        const day = String(iso).slice(0, 10);
+        const time = String(iso).slice(11, 16);
+        return (day !== todayUtc ? day + ' ' : '') + time + ' UTC';
       }
 
       function safeLink(value) {
@@ -1492,7 +1536,7 @@ export function renderDashboardHtml(csrfToken = ''): string {
                 '<div class="approval-meta">' +
                   '<span>' + escapeHtml(a.decisionReason || 'Awaiting owner review') + '</span>' +
                   (a.aliasAddress ? '<span>Alias ' + escapeHtml(a.aliasAddress) + '</span>' : '') +
-                  '<span>Expires ' + escapeHtml(a.expiresAt.slice(11, 16)) + ' UTC</span>' +
+                  '<span>Expires ' + escapeHtml(formatExpiryUtc(a.expiresAt)) + '</span>' +
                 '</div>' +
               '</div>' +
               '<div class="approval-actions">' +
@@ -1519,7 +1563,7 @@ export function renderDashboardHtml(csrfToken = ''): string {
               '<td>' + escapeHtml(a.projectName) + '</td>' +
               '<td>' + escapeHtml(a.vendor) + '</td>' +
               '<td><span class="status-inline"><span class="status-dot ' + dot + '"></span>' + escapeHtml(a.status + modeLabel) + '</span></td>' +
-              '<td style="color:var(--text-secondary)">' + escapeHtml(a.decisionReason || '—') + '</td>' +
+              '<td class="text-secondary">' + escapeHtml(a.decisionReason || '—') + '</td>' +
               '<td class="num">' + escapeHtml(formatMoney(a.amountCents, a.currency)) + '</td>' +
             '</tr>';
           }).join('');
@@ -1578,9 +1622,9 @@ export function renderDashboardHtml(csrfToken = ''): string {
               '<td class="mono-cell">' + shortDate(r.chargedAt) + '</td>' +
               '<td>' + escapeHtml(r.projectName) + '</td>' +
               '<td>' + escapeHtml(r.vendor) + '</td>' +
-              '<td style="color:var(--text-secondary)">' + escapeHtml(formatCycle(r.billingCycle)) + '</td>' +
+              '<td class="text-secondary">' + escapeHtml(formatCycle(r.billingCycle)) + '</td>' +
               '<td class="mono-cell">' + escapeHtml(r.invoiceNumber || '—') + '</td>' +
-              '<td style="color:var(--text-secondary)">' + escapeHtml(r.description || '—') + '</td>' +
+              '<td class="text-secondary">' + escapeHtml(r.description || '—') + '</td>' +
               '<td class="num">' + escapeHtml(formatMoney(r.amountCents, r.currency)) + '</td>' +
             '</tr>'
           ).join('');
@@ -1588,15 +1632,15 @@ export function renderDashboardHtml(csrfToken = ''): string {
 
         const grid = el('otps-grid');
         if (!otps || otps.length === 0) {
-          grid.innerHTML = '<div class="empty-state" style="grid-column:1/-1">No verification codes extracted yet</div>';
+          grid.innerHTML = '<div class="empty-state grid-span-all">No verification codes extracted yet</div>';
         } else {
           grid.innerHTML = otps.map((o) =>
             '<div class="otp-card">' +
               '<div>' +
-                '<div style="font-weight:500">' + escapeHtml(o.vendor) + (o.projectName ? ' · ' + escapeHtml(o.projectName) : '') + '</div>' +
+                '<div class="fw-medium">' + escapeHtml(o.vendor) + (o.projectName ? ' · ' + escapeHtml(o.projectName) : '') + '</div>' +
                 '<div class="otp-code">' + escapeHtml(o.code) + '</div>' +
                 '<div class="card-meta">' + shortDate(o.receivedAt) + ' ' + escapeHtml(o.receivedAt.slice(11, 16)) + ' UTC</div>' +
-                '<div class="card-meta">' + (o.expiresAt ? (Date.parse(o.expiresAt) <= Date.now() ? 'Likely expired' : 'Estimated expiry: ' + escapeHtml(o.expiresAt.slice(11, 16)) + ' UTC') : 'Expiry unknown') + '</div>' +
+                '<div class="card-meta">' + (o.expiresAt ? (Date.parse(o.expiresAt) <= Date.now() ? 'Likely expired' : 'Estimated expiry: ' + escapeHtml(formatExpiryUtc(o.expiresAt))) : 'Expiry unknown') + '</div>' +
               '</div>' +
               '<button type="button" class="btn btn-sm" data-copy-otp="' + escapeHtml(o.code) + '">Copy</button>' +
             '</div>'
@@ -1612,10 +1656,10 @@ export function renderDashboardHtml(csrfToken = ''): string {
         }
         tbody.innerHTML = policies.map((p) =>
           '<tr>' +
-            '<td style="font-weight:500">' + escapeHtml(p.projectName || 'Global default') + '</td>' +
+            '<td class="fw-medium">' + escapeHtml(p.projectName || 'Global default') + '</td>' +
             '<td class="num">' + escapeHtml(p.monthlyCapCents != null ? formatMoney(p.monthlyCapCents, p.currency) : 'None') + '</td>' +
             '<td class="num">' + escapeHtml(formatMoney(p.autoApproveUnderCents, p.currency)) + '</td>' +
-            '<td style="color:var(--text-secondary)">' + (p.requireApprovalForTrials ? 'Require approval' : 'Follow threshold') + '</td>' +
+            '<td class="text-secondary">' + (p.requireApprovalForTrials ? 'Require approval' : 'Follow threshold') + '</td>' +
             '<td class="num">' + escapeHtml(p.approvalTtlMinutes + 'm') + '</td>' +
           '</tr>'
         ).join('');
@@ -1739,37 +1783,60 @@ export function renderDashboardHtml(csrfToken = ''): string {
       });
 
       document.body.addEventListener('click', async (e) => {
-        const approveRef = e.target.closest('[data-approve]')?.dataset.approve;
-        if (approveRef) {
-          await request('/api/approvals/' + encodeURIComponent(approveRef) + '/approve', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ reason: 'Approved in local dashboard' }),
-          });
-          showToast('Approved ' + approveRef);
-          await loadDashboard(state.month);
+        const approveBtn = e.target.closest('[data-approve]');
+        if (approveBtn) {
+          if (approveBtn.disabled) return;
+          const approveRef = approveBtn.dataset.approve;
+          const slipButtons = Array.from(approveBtn.closest('.approval-slip')?.querySelectorAll('button') ?? [approveBtn]);
+          slipButtons.forEach((btn) => { btn.disabled = true; });
+          try {
+            await request('/api/approvals/' + encodeURIComponent(approveRef) + '/approve', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ reason: 'Approved in local dashboard' }),
+            });
+            showToast('Approved ' + approveRef);
+            await loadDashboard(state.month);
+          } finally {
+            slipButtons.forEach((btn) => { btn.disabled = false; });
+          }
           return;
         }
 
-        const denyRef = e.target.closest('[data-deny]')?.dataset.deny;
-        if (denyRef) {
-          await request('/api/approvals/' + encodeURIComponent(denyRef) + '/deny', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ reason: 'Denied in local dashboard' }),
-          });
-          showToast('Denied ' + denyRef);
-          await loadDashboard(state.month);
+        const denyBtn = e.target.closest('[data-deny]');
+        if (denyBtn) {
+          if (denyBtn.disabled) return;
+          const denyRef = denyBtn.dataset.deny;
+          const slipButtons = Array.from(denyBtn.closest('.approval-slip')?.querySelectorAll('button') ?? [denyBtn]);
+          slipButtons.forEach((btn) => { btn.disabled = true; });
+          try {
+            await request('/api/approvals/' + encodeURIComponent(denyRef) + '/deny', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ reason: 'Denied in local dashboard' }),
+            });
+            showToast('Denied ' + denyRef);
+            await loadDashboard(state.month);
+          } finally {
+            slipButtons.forEach((btn) => { btn.disabled = false; });
+          }
           return;
         }
 
-        const revokeId = e.target.closest('[data-revoke]')?.dataset.revoke;
-        if (revokeId) {
-          await request('/api/aliases/' + encodeURIComponent(revokeId) + '/revoke', {
-            method: 'POST',
-          });
-          showToast('Revoked alias #' + revokeId);
-          await loadDashboard(state.month);
+        const revokeBtn = e.target.closest('[data-revoke]');
+        if (revokeBtn) {
+          if (revokeBtn.disabled) return;
+          const revokeId = revokeBtn.dataset.revoke;
+          revokeBtn.disabled = true;
+          try {
+            await request('/api/aliases/' + encodeURIComponent(revokeId) + '/revoke', {
+              method: 'POST',
+            });
+            showToast('Revoked alias #' + revokeId);
+            await loadDashboard(state.month);
+          } finally {
+            revokeBtn.disabled = false;
+          }
           return;
         }
 
@@ -1787,6 +1854,7 @@ export function renderDashboardHtml(csrfToken = ''): string {
       // Keyboard shortcuts: / focuses alias search, E exports bundle
       document.addEventListener('keydown', (e) => {
         if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
         if (e.key === '/') {
           e.preventDefault();
           setView('aliases');

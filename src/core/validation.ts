@@ -105,31 +105,94 @@ export function httpUrl(value: string, outbound = false): string {
   return url.href;
 }
 
+export function defaultTimeZone(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz) {
+      new Intl.DateTimeFormat('en-US', { timeZone: tz });
+      return tz;
+    }
+  } catch {
+    // fall back to UTC
+  }
+  return 'UTC';
+}
+
+export function validTimeZone(value: string): string {
+  const trimmed = requireText(value, 'Timezone', 100);
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: trimmed }).resolvedOptions().timeZone;
+  } catch {
+    throw new InputError(`Invalid IANA timezone: "${trimmed}"`);
+  }
+}
+
+export function validSettlementTolerancePercent(value: number): number {
+  if (!Number.isInteger(value) || value < 0 || value > 100) {
+    throw new InputError('Settlement tolerance percent must be an integer from 0 to 100');
+  }
+  return value;
+}
+
 export function isWithin(root: string, candidate: string): boolean {
   const rel = path.relative(root, candidate);
   return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
+function assertLexicallyContained(root: string, candidate: string, message: string): string {
+  if (typeof candidate !== 'string' || !candidate || candidate.includes('\0')) {
+    throw new InputError(message);
+  }
+  // Reject UNC, network, and Win32 device namespace paths before touching the filesystem.
+  if (/^(?:\\\\|\/\/)/.test(candidate)) {
+    throw new InputError(message);
+  }
+  const resolvedRoot = path.resolve(root);
+  if (/^[a-zA-Z]:/.test(candidate)) {
+    // Reject drive-prefixed paths on non-Windows, drive-relative paths (e.g. C:foo),
+    // and any drive-prefixed path not strictly within resolvedRoot.
+    if (
+      process.platform !== 'win32' ||
+      !/^[a-zA-Z]:[\\/]/.test(candidate) ||
+      !isWithin(resolvedRoot, path.resolve(candidate))
+    ) {
+      throw new InputError(message);
+    }
+  }
+  const resolvedCandidate = path.resolve(resolvedRoot, candidate);
+  if (!isWithin(resolvedRoot, resolvedCandidate)) {
+    throw new InputError(message);
+  }
+  return resolvedCandidate;
+}
+
 export function containedFile(root: string, candidate: string): string {
+  const msg = 'File must be a regular file inside the allowed directory';
+  const resolvedCandidate = assertLexicallyContained(root, candidate, msg);
   if (fs.lstatSync(root).isSymbolicLink())
     throw new InputError('Allowed directory must not be a symbolic link');
   const realRoot = fs.realpathSync(root);
-  const realFile = fs.realpathSync(path.resolve(root, candidate));
+  const realFile = fs.realpathSync(resolvedCandidate);
   if (!isWithin(realRoot, realFile) || !fs.statSync(realFile).isFile()) {
-    throw new InputError('File must be a regular file inside the allowed directory');
+    throw new InputError(msg);
   }
   return realFile;
 }
 
 export function containedOutputDir(root: string, candidate: string): string {
+  const resolvedCandidate = assertLexicallyContained(
+    root,
+    candidate,
+    'Output must remain inside the allowed directory',
+  );
   if (fs.existsSync(root) && fs.lstatSync(root).isSymbolicLink())
     throw new InputError('Output directory must not be a symbolic link');
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  const absolute = path.resolve(root, candidate);
-  if (!isWithin(path.resolve(root), absolute))
-    throw new InputError('Output must remain inside the allowed directory');
   let current = fs.realpathSync(root);
-  for (const part of path.relative(path.resolve(root), absolute).split(path.sep).filter(Boolean)) {
+  for (const part of path
+    .relative(path.resolve(root), resolvedCandidate)
+    .split(path.sep)
+    .filter(Boolean)) {
     current = path.join(current, part);
     if (fs.existsSync(current)) {
       if (fs.lstatSync(current).isSymbolicLink() || !fs.statSync(current).isDirectory())

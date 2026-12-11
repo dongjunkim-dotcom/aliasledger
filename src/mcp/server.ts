@@ -294,7 +294,7 @@ export function createAliasLedgerMcpServer(conn: LedgerConnection): McpServer {
           .union([z.number().int().positive(), z.string().trim().min(1).max(100)])
           .optional()
           .describe(
-            'Approved request ID or APR reference to settle once billed; must match project, currency and amount',
+            'Approved request ID or APR reference to settle once billed; must match project and currency and fall within configured settlement tolerance',
           ),
         chargedAt: z
           .string()
@@ -393,6 +393,7 @@ export function createAliasLedgerMcpServer(conn: LedgerConnection): McpServer {
         date: z.string().max(10000).optional().describe('Email date header or ISO timestamp'),
         project: z
           .string()
+          .max(500)
           .optional()
           .describe('Fallback project name if recipient alias cannot be matched'),
       },
@@ -458,14 +459,21 @@ export function createAliasLedgerMcpServer(conn: LedgerConnection): McpServer {
           .string()
           .regex(/^(?:[1-9]\d{3})-(?:0[1-9]|1[0-2])$/)
           .optional()
-          .describe('Target month in YYYY-MM format (default current UTC month)'),
+          .describe('Target month in YYYY-MM format (default current month in configured timezone)'),
+        timezone: z
+          .string()
+          .max(100)
+          .optional()
+          .describe('Optional IANA timezone override for month boundaries, e.g. Asia/Seoul'),
       },
     },
     async (args) => {
       try {
+        const effectiveTz = args.timezone ?? repo.getConfig().timezone;
         const summary = repo.getSpendSummary({
           project: args.project,
-          month: args.month ?? currentMonthKey(),
+          month: args.month ?? currentMonthKey(new Date(), effectiveTz),
+          timezone: args.timezone,
         });
         return jsonResult(summary);
       } catch (error) {
@@ -522,6 +530,11 @@ export function createAliasLedgerMcpServer(conn: LedgerConnection): McpServer {
             'New output directory beneath the ledger exports directory (relative name or contained absolute path); existing files are never overwritten',
           ),
         project: z.string().max(10000).optional().describe('Optional project name filter'),
+        timezone: z
+          .string()
+          .max(100)
+          .optional()
+          .describe('Optional IANA timezone override for month boundaries, e.g. Asia/Seoul'),
         includeBom: z
           .boolean()
           .optional()
@@ -536,6 +549,7 @@ export function createAliasLedgerMcpServer(conn: LedgerConnection): McpServer {
           outDir,
           project: args.project,
           includeBom: args.includeBom ?? false,
+          timezone: args.timezone,
         });
         return jsonResult(res);
       } catch (error) {

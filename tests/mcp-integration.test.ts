@@ -4,6 +4,8 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, describe, expect, it } from 'vitest';
+import { openLedgerDatabase } from '../src/db/connection.js';
+import { LedgerRepository } from '../src/db/repository.js';
 
 const tempDirs: string[] = [];
 
@@ -31,6 +33,10 @@ describe('MCP stdio server end-to-end integration', () => {
     const exportDir = path.join(dataDir, 'exports', 'test');
     tempDirs.push(dataDir);
 
+    const initConn = openLedgerDatabase(dataDir);
+    new LedgerRepository(initConn.db).setConfig({ baseEmail: 'ops@example.com' });
+    initConn.close();
+
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [cliEntry, 'mcp', '--data-dir', dataDir],
@@ -50,6 +56,7 @@ describe('MCP stdio server end-to-end integration', () => {
         ['ingest_email', {}],
         ['export_tax_bundle', { month: '2026-12', outDir: '../outside' }],
         ['ingest_email', { filePath: '../outside.eml' }],
+        ['ingest_email', { subject: 'Test', text: 'Hi', project: 'p'.repeat(501) }],
       ] as const) {
         const invalid = await client.callTool({ name, arguments: args });
         expect(invalid.isError, name).toBe(true);

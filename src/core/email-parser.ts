@@ -167,15 +167,121 @@ export function parseRawEml(raw: string): StructuredEmailInput {
   };
 }
 
+const MAX_SCAN_CHARS = 65_536;
+const MAX_LINE_CHARS = 2_048;
+
+function capExtractionText(text: string): string {
+  const bounded = text.length > MAX_SCAN_CHARS ? text.slice(0, MAX_SCAN_CHARS) : text;
+  if (!bounded.includes('\n')) {
+    return bounded.length > MAX_LINE_CHARS ? bounded.slice(0, MAX_LINE_CHARS) : bounded;
+  }
+  return bounded
+    .split('\n')
+    .map((line) => (line.length > MAX_LINE_CHARS ? line.slice(0, MAX_LINE_CHARS) : line))
+    .join('\n');
+}
+
+function extractHrefFromTag(tagContent: string): string | null {
+  const lower = tagContent.toLowerCase();
+  let pos = 0;
+  while (pos < lower.length) {
+    const idx = lower.indexOf('href', pos);
+    if (idx < 0) return null;
+    if (idx > 0 && !/[\s]/.test(lower[idx - 1]!)) {
+      pos = idx + 4;
+      continue;
+    }
+    let cur = idx + 4;
+    while (cur < lower.length && /\s/.test(lower[cur]!)) cur++;
+    if (lower[cur] !== '=') {
+      pos = cur;
+      continue;
+    }
+    cur++;
+    while (cur < lower.length && /\s/.test(lower[cur]!)) cur++;
+    const quote = tagContent[cur];
+    if (quote !== '"' && quote !== "'") {
+      pos = cur;
+      continue;
+    }
+    const end = tagContent.indexOf(quote, cur + 1);
+    if (end < 0) return null;
+    const href = tagContent.slice(cur + 1, end).trim();
+    return href || null;
+  }
+  return null;
+}
+
+function isTagNameMatch(tagLower: string, name: string): boolean {
+  if (!tagLower.startsWith(name)) return false;
+  if (tagLower.length === name.length) return true;
+  const next = tagLower[name.length]!;
+  return next === ' ' || next === '\t' || next === '\n' || next === '\r' || next === '/';
+}
+
 function stripHtml(html: string): string {
-  return html
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, '$2 ($1)')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|tr|li|h[1-6])>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&#(x[0-9a-f]+|[0-9]+);/gi, (_, code: string) => {
+  const lower = html.toLowerCase();
+  const out: string[] = [];
+  let pendingHref: string | null = null;
+  let i = 0;
+
+  while (i < html.length) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0) {
+      out.push(html.slice(i));
+      break;
+    }
+    if (lt > i) {
+      out.push(html.slice(i, lt));
+    }
+    const gt = html.indexOf('>', lt + 1);
+    if (gt < 0) {
+      // Unclosed tag with no remaining '>' anywhere in the document; stop scanning linearly.
+      break;
+    }
+
+    const rawTag = html.slice(lt + 1, gt);
+    const tagLower = lower.slice(lt + 1, gt).trim();
+
+    if (isTagNameMatch(tagLower, 'style') || isTagNameMatch(tagLower, 'script')) {
+      const blockName = tagLower.startsWith('style') ? 'style' : 'script';
+      const closeMarker = `</${blockName}`;
+      const closeStart = lower.indexOf(closeMarker, gt + 1);
+      if (closeStart < 0) {
+        out.push(' ');
+        break;
+      }
+      const closeEnd = html.indexOf('>', closeStart + closeMarker.length);
+      out.push(' ');
+      if (closeEnd < 0) break;
+      i = closeEnd + 1;
+      continue;
+    }
+
+    if (isTagNameMatch(tagLower, 'a')) {
+      pendingHref = extractHrefFromTag(rawTag);
+      out.push(' ');
+    } else if (tagLower === '/a' || tagLower.startsWith('/a ')) {
+      if (pendingHref) {
+        out.push(` (${pendingHref}) `);
+        pendingHref = null;
+      } else {
+        out.push(' ');
+      }
+    } else if (isTagNameMatch(tagLower, 'br')) {
+      out.push('\n');
+    } else if (/^\/(?:p|div|tr|li|h[1-6])(?:\s|$)/.test(tagLower)) {
+      out.push('\n');
+    } else {
+      out.push(' ');
+    }
+
+    i = gt + 1;
+  }
+
+  return out
+    .join('')
+    .replace(/&#(x[0-9a-f]{1,6}|[0-9]{1,7});/gi, (_, code: string) => {
       const n = code[0]?.toLowerCase() === 'x' ? parseInt(code.slice(1), 16) : Number(code);
       return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : ' ';
     })
@@ -245,6 +351,33 @@ function extractOtpCode(subject: string, body: string): string | null {
   return null;
 }
 
+const MULTI_PREFIX_CURRENCY: Record<string, string> = {
+  'CA$': 'CAD',
+  'AU$': 'AUD',
+  'A$': 'AUD',
+  'US$': 'USD',
+  'HK$': 'HKD',
+  'S$': 'SGD',
+  'NZ$': 'NZD',
+  'MX$': 'MXN',
+  'R$': 'BRL',
+  'CN¥': 'CNY',
+  RMB: 'CNY',
+};
+
+const SINGLE_SYMBOL_CURRENCY: Record<string, string> = {
+  $: 'USD',
+  '€': 'EUR',
+  '£': 'GBP',
+  '¥': 'JPY',
+  '₩': 'KRW',
+};
+
+function normalizeCurrencyCode(code: string): string {
+  const upper = code.toUpperCase();
+  return upper === 'RMB' ? 'CNY' : upper;
+}
+
 function extractMoney(
   subject: string,
   body: string,
@@ -267,27 +400,43 @@ function extractMoney(
             : 0,
     }))
     .sort((a, b) => b.score - a.score || a.i - b.i);
-  const codes = 'USD|EUR|GBP|JPY|KRW|CAD|AUD|CHF|CNY|SGD|HKD|VND';
-  const number = '[0-9]+(?:[.,][0-9]+)*';
+  const codes = 'USD|EUR|GBP|JPY|KRW|CAD|AUD|CHF|CNY|SGD|HKD|NZD|MXN|BRL|VND';
+  const multiPrefixes = 'CA\\$|AU\\$|A\\$|US\\$|HK\\$|S\\$|NZ\\$|MX\\$|R\\$|CN¥|RMB';
+  const singleSymbols = '[$€£¥₩]';
+  const number = '(?<![0-9.,])[0-9]{1,12}(?:[.,][0-9]{1,3}){0,4}(?![0-9])';
   const before = new RegExp(
-    '(?:(' + codes + ')\\s*([$€£¥₩])?|([$€£¥₩]))\\s*(' + number + ')(?:\\s*(' + codes + ')\\b)?',
+    '(?:(?<![A-Za-z])(' +
+      codes +
+      ')(?!\\w)\\s*(' +
+      singleSymbols +
+      ')?|(?<![A-Za-z])(' +
+      multiPrefixes +
+      ')|(' +
+      singleSymbols +
+      '))\\s*(' +
+      number +
+      ')(?:\\s*(' +
+      codes +
+      '|RMB)\\b)?',
     'i',
   );
-  const after = new RegExp('(' + number + ')\\s*(' + codes + ')\\b', 'i');
+  const after = new RegExp('(' + number + ')\\s*(' + codes + '|RMB)\\b', 'i');
   for (const { line, score } of lines) {
     if (score < 0) continue;
     const a = before.exec(line),
       b = a ? null : after.exec(line);
-    const raw = a?.[4] ?? b?.[1];
+    const raw = a?.[5] ?? b?.[1];
     if (!raw) continue;
-    const sym = a?.[2] ?? a?.[3];
-    const currency = (
+    const multiPrefix = a?.[3]?.toUpperCase();
+    const sym = a?.[2] ?? a?.[4];
+    const currency = normalizeCurrencyCode(
       a?.[1] ??
-      a?.[5] ??
-      b?.[2] ??
-      { $: 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY', '₩': 'KRW' }[sym ?? ''] ??
-      'USD'
-    ).toUpperCase();
+        (multiPrefix ? MULTI_PREFIX_CURRENCY[multiPrefix] : undefined) ??
+        a?.[6] ??
+        b?.[2] ??
+        SINGLE_SYMBOL_CURRENCY[sym ?? ''] ??
+        'USD',
+    );
     let normalized = raw;
     if (raw.includes(',') && raw.includes('.')) {
       const decimal = raw.lastIndexOf(',') > raw.lastIndexOf('.') ? ',' : '.';
@@ -413,11 +562,13 @@ function extractCancelUrl(body: string): string | null {
       }
     }
   }
-  const directCancel = /(https?:\/\/[^\s)>"']*(?:cancel|billing|subscription)[^\s)>"']*)/i.exec(
-    body,
-  );
-  if (directCancel && directCancel[1]) {
-    return directCancel[1].replace(/[.,;]+$/, '');
+  for (const line of lines) {
+    const directCancel = /(https?:\/\/[^\s)>"']*(?:cancel|billing|subscription)[^\s)>"']*)/i.exec(
+      line,
+    );
+    if (directCancel && directCancel[1]) {
+      return directCancel[1].replace(/[.,;]+$/, '');
+    }
   }
   return null;
 }
@@ -455,12 +606,19 @@ export function parseEmail(input: string | StructuredEmailInput): ParsedEmailRes
   const safeDate = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
   const dateIso = safeDate.toISOString();
 
-  const vendor = inferVendor(from, subject);
-  const otpCode = extractOtpCode(subject, body);
-  const { amountCents, currency } = extractMoney(subject, body);
-  const { billingCycle, renewalAt, trialEndsAt } = extractDatesAndCycle(subject, body, safeDate);
-  const invoiceNumber = extractInvoiceNumber(subject, body);
-  const cancelUrl = extractCancelUrl(body);
+  const scanSubject = subject.length > MAX_LINE_CHARS ? subject.slice(0, MAX_LINE_CHARS) : subject;
+  const scanBody = capExtractionText(body);
+
+  const vendor = inferVendor(from, scanSubject);
+  const otpCode = extractOtpCode(scanSubject, scanBody);
+  const { amountCents, currency } = extractMoney(scanSubject, scanBody);
+  const { billingCycle, renewalAt, trialEndsAt } = extractDatesAndCycle(
+    scanSubject,
+    scanBody,
+    safeDate,
+  );
+  const invoiceNumber = extractInvoiceNumber(scanSubject, scanBody);
+  const cancelUrl = extractCancelUrl(scanBody);
 
   const hashBasis = JSON.stringify([
     extractEmailAddress(from),
@@ -534,10 +692,7 @@ export function ingestEmail(
     let receipt: ReceiptRecord | null = null;
     let receiptDeduplicated = false;
     const looksLikeFinancialOrTrial =
-      parsed.amountCents !== null ||
-      parsed.trialEndsAt !== null ||
-      parsed.renewalAt !== null ||
-      parsed.invoiceNumber !== null;
+      (parsed.amountCents !== null && parsed.amountCents > 0) || parsed.trialEndsAt !== null;
 
     if (looksLikeFinancialOrTrial) {
       if (!projectId) {

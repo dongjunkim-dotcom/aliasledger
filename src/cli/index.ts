@@ -83,6 +83,8 @@ export async function runCli(argv: string[]): Promise<void> {
       'domain',
       'mode',
       'currency',
+      'timezone',
+      'settlement-tolerance-percent',
       'webhook-url',
       'slack-webhook-url',
       'telegram-bot-token',
@@ -90,7 +92,17 @@ export async function runCli(argv: string[]): Promise<void> {
       'monthly-cap',
       'auto-approve-under',
     ],
-    alias: ['project', 'vendor', 'purpose', 'notes', 'mode', 'force-new', 'status'],
+    alias: [
+      'project',
+      'vendor',
+      'purpose',
+      'notes',
+      'mode',
+      'email',
+      'domain',
+      'force-new',
+      'status',
+    ],
     policy: [
       'project',
       'monthly-cap',
@@ -102,10 +114,10 @@ export async function runCli(argv: string[]): Promise<void> {
     pending: ['project'],
     approve: ['reason'],
     deny: ['reason'],
-    summary: ['project', 'month'],
+    summary: ['project', 'month', 'timezone'],
     trials: ['days'],
     ingest: ['project'],
-    export: ['month', 'out', 'project', 'bom'],
+    export: ['month', 'out', 'project', 'bom', 'timezone'],
     demo: [],
     ui: ['host', 'port'],
     mcp: [],
@@ -188,6 +200,8 @@ export async function runCli(argv: string[]): Promise<void> {
         const domain = getStringFlag(flags, 'domain');
         const modeFlag = getStringFlag(flags, 'mode') as AliasMode | undefined;
         const currency = getStringFlag(flags, 'currency');
+        const timezone = getStringFlag(flags, 'timezone');
+        const settlementTolerancePercent = getNumberFlag(flags, 'settlement-tolerance-percent');
         const webhookUrl = getStringFlag(flags, 'webhook-url');
         const slackWebhookUrl = getStringFlag(flags, 'slack-webhook-url');
         const telegramBotToken = getStringFlag(flags, 'telegram-bot-token');
@@ -205,6 +219,8 @@ export async function runCli(argv: string[]): Promise<void> {
           baseEmail: email,
           customDomain: domain,
           defaultCurrency: currency?.toUpperCase(),
+          timezone,
+          settlementTolerancePercent,
           webhookUrl,
           slackWebhookUrl,
           telegramBotToken,
@@ -245,8 +261,12 @@ export async function runCli(argv: string[]): Promise<void> {
           if (config.aliasMode === 'domain' && config.customDomain) {
             process.stdout.write(`Custom domain: ${config.customDomain}\n`);
           } else {
-            process.stdout.write(`Base email: ${config.baseEmail}\n`);
+            process.stdout.write(`Base email: ${config.baseEmail ?? 'Not configured'}\n`);
           }
+          process.stdout.write(`Timezone: ${config.timezone}\n`);
+          process.stdout.write(
+            `Settlement tolerance: +${config.settlementTolerancePercent}%\n`,
+          );
           process.stdout.write(
             `Default monthly cap: ${policy.monthlyCapCents !== null ? formatMoney(policy.monthlyCapCents, policy.currency) : 'None'}\n`,
           );
@@ -264,10 +284,12 @@ export async function runCli(argv: string[]): Promise<void> {
           const vendor = getStringFlag(flags, 'vendor');
           if (!project || !vendor) {
             throw new Error(
-              'Usage: aliasledger alias create --project <name> --vendor <name> [--purpose <text>] [--mode plus|domain]',
+              'Usage: aliasledger alias create --project <name> --vendor <name> [--purpose <text>] [--mode plus|domain] [--email <address>] [--domain <domain>]',
             );
           }
           const mode = getStringFlag(flags, 'mode') as AliasMode | undefined;
+          const baseEmail = getStringFlag(flags, 'email');
+          const customDomain = getStringFlag(flags, 'domain');
           const purpose = getStringFlag(flags, 'purpose');
           const notes = getStringFlag(flags, 'notes');
           const forceNew = getBooleanFlag(flags, 'force-new') ?? false;
@@ -275,6 +297,8 @@ export async function runCli(argv: string[]): Promise<void> {
             project,
             vendor,
             mode,
+            baseEmail,
+            customDomain,
             purpose,
             notes,
             reuseExisting: !forceNew,
@@ -446,8 +470,10 @@ export async function runCli(argv: string[]): Promise<void> {
 
       case 'summary': {
         const project = getStringFlag(flags, 'project');
-        const month = getStringFlag(flags, 'month') ?? currentMonthKey();
-        const summary = repo.getSpendSummary({ project, month });
+        const timezone = getStringFlag(flags, 'timezone');
+        const effectiveTz = timezone ?? repo.getConfig().timezone;
+        const month = getStringFlag(flags, 'month') ?? currentMonthKey(new Date(), effectiveTz);
+        const summary = repo.getSpendSummary({ project, month, timezone });
         if (jsonMode) {
           outputJson(summary);
         } else {
@@ -494,7 +520,7 @@ export async function runCli(argv: string[]): Promise<void> {
       }
 
       case 'trials': {
-        const days = getNumberFlag(flags, 'days') ?? 7;
+        const days = getNumberFlag(flags, 'days') ?? 14;
         const renewals = repo.listUpcomingRenewals(days);
         if (jsonMode) {
           outputJson(renewals);
@@ -557,16 +583,18 @@ export async function runCli(argv: string[]): Promise<void> {
       }
 
       case 'export': {
-        const month = getStringFlag(flags, 'month') ?? currentMonthKey();
+        const timezone = getStringFlag(flags, 'timezone');
+        const effectiveTz = timezone ?? repo.getConfig().timezone;
+        const month = getStringFlag(flags, 'month') ?? currentMonthKey(new Date(), effectiveTz);
         const outDir = getStringFlag(flags, 'out');
         if (!outDir) {
           throw new Error(
-            'Usage: aliasledger export --month YYYY-MM --out <dir> [--project <name>] [--bom]',
+            'Usage: aliasledger export --month YYYY-MM --out <dir> [--project <name>] [--timezone <IANA>] [--bom]',
           );
         }
         const project = getStringFlag(flags, 'project');
         const includeBom = getBooleanFlag(flags, 'bom') ?? false;
-        const result = exportTaxBundle(repo, { month, outDir, project, includeBom });
+        const result = exportTaxBundle(repo, { month, outDir, project, includeBom, timezone });
         if (jsonMode) {
           outputJson(result);
         } else {

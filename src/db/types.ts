@@ -7,9 +7,11 @@ export type ReceiptSource = 'manual' | 'email' | 'webhook';
 
 export interface LedgerConfig {
   aliasMode: AliasMode;
-  baseEmail: string;
+  baseEmail: string | null;
   customDomain: string | null;
   defaultCurrency: string;
+  timezone: string;
+  settlementTolerancePercent: number;
   webhookUrl: string | null;
   telegramBotToken: string | null;
   telegramChatId: string | null;
@@ -136,6 +138,7 @@ export interface ProjectSpendSummary {
 export interface SpendSummaryResult {
   month: string;
   previousMonth: string;
+  timezone: string;
   currency: string | null;
   totalSpentCents: number | null;
   previousMonthTotalSpentCents: number | null;

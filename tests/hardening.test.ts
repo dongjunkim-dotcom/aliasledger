@@ -12,7 +12,11 @@ import { parseAmountToCents } from '../src/core/format.js';
 import { evaluateSpendApproval } from '../src/core/policy.js';
 import { openLedgerDatabase } from '../src/db/connection.js';
 import { currentMonthKey, LedgerRepository } from '../src/db/repository.js';
-import { readEmailFile, containedOutputDir } from '../src/core/validation.js';
+import {
+  readEmailFile,
+  containedFile,
+  containedOutputDir,
+} from '../src/core/validation.js';
 import { startUiServer, type UiServerHandle } from '../src/ui/server.js';
 
 const cleanups: Array<() => unknown> = [];
@@ -161,9 +165,136 @@ describe('accounting integrity', () => {
       repo.createReceipt({ ...receipt(repo), chargedAt: '2026-12-01T10:00:00' }),
     ).toThrow('timezone');
     expect(() => repo.createReceipt({ ...receipt(repo), currency: 'ZZZ' })).toThrow('currency');
-    const alias = issueAlias(repo, { project: 'different', vendor: 'Vendor' }).alias;
+    const alias = issueAlias(repo, {
+      project: 'different',
+      vendor: 'Vendor',
+      baseEmail: 'owner@example.com',
+    }).alias;
     expect(() => repo.createReceipt({ ...receipt(repo), aliasId: alias.id })).toThrow('project');
     expect(() => repo.getSpendSummary({ month: '2026-13' })).toThrow('Month');
+  });
+
+  it('settles taxed or discounted receipts within tolerance without double-counting and checks cap on positive delta', async () => {
+    const { repo } = fixture();
+    repo.setPolicy({ projectName: 'project', monthlyCapCents: 2500, autoApproveUnderCents: 2000 });
+    const req = await evaluateSpendApproval(repo, {
+      project: 'project',
+      vendor: 'Vendor',
+      description: 'Pro plan',
+      amountCents: 2000,
+    });
+    expect(req.autoApproved).toBe(true);
+
+    // +50% overage ($30.00 vs $20.00) is rejected by default +15% tolerance
+    expect(() =>
+      repo.createReceipt({
+        ...receipt(repo, 'project', 'USD', 3000),
+        approvalRef: req.approval.refCode,
+      }),
+    ).toThrow('settlement tolerance');
+
+    // +8% taxed invoice ($21.60 vs $20.00) settles cleanly without double-counting
+    const settled = repo.createReceipt({
+      ...receipt(repo, 'project', 'USD', 2160),
+      approvalRef: req.approval.refCode,
+    });
+    expect(settled.deduplicated).toBe(false);
+    expect(settled.receipt.amountCents).toBe(2160);
+    expect(repo.getApprovalByIdOrRef(req.approval.id)?.settledAt).toBeTruthy();
+    expect(repo.getSpendSummary().byProject[0]).toMatchObject({
+      spentCents: 2160,
+      reservedCents: 0,
+      remainingCapCents: 340,
+    });
+
+    // Positive delta within tolerance that breaches monthly cap is still blocked
+    repo.setPolicy({ projectName: 'tight', monthlyCapCents: 2100, autoApproveUnderCents: 2000 });
+    const tightReq = await evaluateSpendApproval(repo, {
+      project: 'tight',
+      vendor: 'Vendor',
+      description: 'Tight plan',
+      amountCents: 2000,
+    });
+    expect(() =>
+      repo.createReceipt({
+        ...receipt(repo, 'tight', 'USD', 2160),
+        approvalRef: tightReq.approval.refCode,
+      }),
+    ).toThrow('monthly cap');
+
+    // Discounted invoice below approved amount settles cleanly
+    const discounted = repo.createReceipt({
+      ...receipt(repo, 'tight', 'USD', 1800),
+      approvalRef: tightReq.approval.refCode,
+    });
+    expect(discounted.receipt.amountCents).toBe(1800);
+    expect(repo.getApprovalByIdOrRef(tightReq.approval.id)?.settledAt).toBeTruthy();
+
+    // Deduplicated unlinked receipt reports accurate message instead of blaming another approval
+    repo.setPolicy({ projectName: 'unlinked', monthlyCapCents: 10000, autoApproveUnderCents: 2000 });
+    const unlinkedApproval = await evaluateSpendApproval(repo, {
+      project: 'unlinked',
+      vendor: 'Vendor',
+      description: 'Item',
+      amountCents: 1000,
+    });
+    repo.createReceipt({
+      ...receipt(repo, 'unlinked', 'USD', 1000),
+      dedupeHash: 'shared-dedupe-hash',
+    });
+    expect(() =>
+      repo.createReceipt({
+        ...receipt(repo, 'unlinked', 'USD', 1000),
+        dedupeHash: 'shared-dedupe-hash',
+        approvalRef: unlinkedApproval.approval.refCode,
+      }),
+    ).toThrow('without an approval link');
+  });
+
+  it('computes month boundaries accurately for IANA timezones in summaries, caps and exports', async () => {
+    const { repo, dir } = fixture();
+    // 2026-03-01T08:00:00+09:00 === 2026-02-28T23:00:00.000Z
+    const chargedAt = '2026-03-01T08:00:00+09:00';
+    expect(currentMonthKey(new Date(chargedAt), 'Asia/Seoul')).toBe('2026-03');
+    expect(currentMonthKey(new Date(chargedAt), 'UTC')).toBe('2026-02');
+    expect(() => repo.setConfig({ timezone: 'Not/A_Timezone' })).toThrow('Invalid IANA timezone');
+
+    repo.setConfig({ timezone: 'Asia/Seoul' });
+    const project = repo.ensureProject('seoul-app');
+    repo.createReceipt({
+      projectId: project.id,
+      vendor: 'Fly.io',
+      amountCents: 4500,
+      currency: 'USD',
+      billingCycle: 'monthly',
+      chargedAt,
+      source: 'manual',
+    });
+
+    // Under Asia/Seoul (configured), lands in 2026-03
+    expect(repo.getSpendSummary({ month: '2026-03' }).totalSpentCents).toBe(4500);
+    expect(repo.getSpendSummary({ month: '2026-02' }).totalSpentCents).toBe(0);
+
+    // Under explicit UTC override, lands in 2026-02
+    expect(repo.getSpendSummary({ month: '2026-03', timezone: 'UTC' }).totalSpentCents).toBe(0);
+    expect(repo.getSpendSummary({ month: '2026-02', timezone: 'UTC' }).totalSpentCents).toBe(4500);
+
+    // Tax bundle export respects timezone
+    const seoulExport = exportTaxBundle(repo, {
+      month: '2026-03',
+      outDir: path.join(dir, 'export-seoul'),
+      timezone: 'Asia/Seoul',
+    });
+    expect(seoulExport.receiptCount).toBe(1);
+    expect(fs.readFileSync(seoulExport.csvPath, 'utf8')).toContain('2026-03-01');
+
+    const utcExport = exportTaxBundle(repo, {
+      month: '2026-02',
+      outDir: path.join(dir, 'export-utc'),
+      timezone: 'UTC',
+    });
+    expect(utcExport.receiptCount).toBe(1);
+    expect(fs.readFileSync(utcExport.csvPath, 'utf8')).toContain('2026-02-28');
   });
 });
 
@@ -177,6 +308,13 @@ describe('email interpretation', () => {
     ['Paddle', 'Total: ¥1200', 120000, 'JPY'],
     ['Stripe', 'Amount paid: $24.00 CAD', 2400, 'CAD'],
     ['Stripe', 'Amount paid: 18,50 EUR', 1850, 'EUR'],
+    ['Shopify', 'Total: CA$12.00', 1200, 'CAD'],
+    ['Atlassian', 'Total: A$19.99', 1999, 'AUD'],
+    ['Atlassian', 'Total: AU$29.00', 2900, 'AUD'],
+    ['Alibaba', 'Total: HK$100.00', 10000, 'HKD'],
+    ['GitHub', 'Total: US$15.00', 1500, 'USD'],
+    ['Cloud', 'Total: CN¥88.00', 8800, 'CNY'],
+    ['Cloud', 'Total: RMB 88.00', 8800, 'CNY'],
   ])('parses representative %s amount lines', (vendor, text, amount, currency) => {
     const parsed = parseEmail({
       from: vendor + ' <billing@example.com>',
@@ -264,6 +402,31 @@ describe('email interpretation', () => {
     expect(() => parseEmail({ text: 42 } as never)).toThrow();
     expect(() => parseEmail({ text: 'a'.repeat(1024 * 1024 + 1) })).toThrow();
   });
+
+  it('completes adversarial 128 KiB ReDoS inputs in under 200 ms', () => {
+    const probes: Array<{ label: string; input: { subject: string; text?: string; html?: string } }> = [
+      { label: 'long digit run', input: { subject: 'Receipt', text: 'Total ' + '1'.repeat(131072) + 'x' } },
+      { label: 'repeating decimal', input: { subject: 'Receipt', text: '1.'.repeat(65536) } },
+      { label: 'unclosed anchor tags', input: { subject: 'Receipt', html: '<a '.repeat(43000) } },
+    ];
+    for (const { label, input } of probes) {
+      const start = performance.now();
+      parseEmail(input);
+      const elapsed = performance.now() - start;
+      expect(elapsed, `${label} took ${elapsed.toFixed(1)}ms`).toBeLessThan(200);
+    }
+  });
+
+  it('does not create $0 paid receipts from marketing newsletters with invoice-like strings', () => {
+    const { repo } = fixture();
+    const res = ingestEmail(repo, {
+      from: 'Newsletter <news@vendor.example>',
+      subject: 'Spring sale — use order #SPRING-2026 for discounts',
+      text: 'Check your invoice #PROMO-2026 inside our spring catalog. No purchase necessary.',
+    });
+    expect(res.receipt).toBeNull();
+    expect(repo.listReceipts()).toHaveLength(0);
+  });
 });
 
 describe('alias and filesystem boundaries', () => {
@@ -325,6 +488,33 @@ describe('alias and filesystem boundaries', () => {
     expect(() => containedOutputDir(path.join(dir, 'exports'), '../outside')).toThrow('inside');
   });
 
+  it('rejects UNC and drive-prefixed escape paths lexically before calling fs.realpathSync', () => {
+    const { dir } = fixture();
+    const inbox = path.join(dir, 'inbox');
+    fs.mkdirSync(inbox, { recursive: true });
+    const spy = vi.spyOn(fs, 'realpathSync');
+    for (const bad of [
+      '\\\\attacker.example\\share\\x.eml',
+      '//attacker.example/share/x.eml',
+      'Z:\\evil\\x.eml',
+      'C:relative.eml',
+    ]) {
+      expect(() => containedFile(inbox, bad), bad).toThrow('allowed directory');
+    }
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('requires init or explicit email/domain before issuing aliases', () => {
+    const { repo } = fixture();
+    expect(() => issueAlias(repo, { project: 'app', vendor: 'Vendor' })).toThrow('init');
+    const explicit = issueAlias(repo, {
+      project: 'app',
+      vendor: 'Vendor',
+      baseEmail: 'me@example.com',
+    });
+    expect(explicit.alias.address).toBe('me+app-vendor@example.com');
+  });
+
   it('sets private database permissions and enables WAL, foreign keys and busy timeout', () => {
     const { conn } = fixture();
     expect(conn.db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
@@ -342,11 +532,37 @@ describe('local HTTP boundary', () => {
     ui = await startUiServer({ dataDir: dir, port: 0 });
     cleanups.push(() => ui.close());
     const html = await (await fetch(ui.url)).text();
-    return { url: ui.url, csrf: /nonce="([a-f0-9]+)"/.exec(html)![1]! };
+    const nonce = /nonce="([a-f0-9]+)"/.exec(html)![1]!;
+    const csrf = /'x-aliasledger-csrf':\s*'([a-f0-9]+)'/.exec(html)![1]!;
+    expect(csrf).not.toBe(nonce);
+    return { url: ui.url, port: ui.port, csrf, nonce };
   }
-  it('rejects unsupported binding, Host, Origin, missing token and non-JSON mutations', async () => {
+  it('rejects unsupported binding, Host, Origin, missing token and non-JSON mutations, while allowing localhost Host/Origin', async () => {
     await expect(startUiServer({ host: '0.0.0.0', port: 0 })).rejects.toThrow('127.0.0.1');
-    const { url, csrf } = await server();
+    const { url, port, csrf, nonce } = await server();
+    const localhostStatus = await new Promise<number | undefined>((resolve, reject) => {
+      http
+        .get(
+          url + '/api/health',
+          { headers: { host: `localhost:${port}`, origin: `http://localhost:${port}` } },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode);
+          },
+        )
+        .on('error', reject);
+    });
+    expect(localhostStatus).toBe(200);
+    // CSP nonce alone must not satisfy CSRF header check
+    expect(
+      (
+        await fetch(url + '/api/export', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-aliasledger-csrf': nonce },
+          body: '{}',
+        })
+      ).status,
+    ).toBe(403);
     const hostStatus = await new Promise<number | undefined>((resolve, reject) => {
       http
         .get(url, { headers: { host: 'untrusted.example' } }, (res) => {
