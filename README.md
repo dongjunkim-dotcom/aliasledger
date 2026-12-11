@@ -1,5 +1,7 @@
 # AliasLedger
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-dongjunkim-dotcom-aliasledger-349bdd15/badge.svg)](https://www.tensorblock.co/mcp/servers/github-dongjunkim-dotcom-aliasledger-349bdd15)
+
 When coding agents register domains, spin up services, or start trials across side projects, accounts and charges scatter fast. AliasLedger gives them project-scoped email aliases, a local spend approval gate, and a SQLite receipt ledger with monthly tax exports.
 
 ## Quickstart
